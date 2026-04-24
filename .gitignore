@@ -3,6 +3,22 @@ node_modules/
 package-lock.json
 yarn.lock
 
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+env/
+ENV/
+.pytest_cache/
+.mypy_cache/
+
+# Local SQLite
+*.db
+*.sqlite3
+
 # Build output
 dist/
 build/
