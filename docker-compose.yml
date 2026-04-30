@@ -27,6 +27,8 @@ services:
       - ./backend/.env
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:123456789@database:5432/atlas_db
+    volumes:
+      - ./backend:/app
     depends_on:
       database:
         condition: service_healthy
