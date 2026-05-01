@@ -7,15 +7,14 @@ import { StepIndicator } from '../components/ui/StepIndicator';
 import {
   FileText, Table, ChevronRight,
   CheckCircle, AlertCircle, Trash2, Info,
-  Calendar, Tag, Hash, ToggleLeft, ArrowRight, CloudUpload,
+  ArrowRight, CloudUpload, Layers, Clock,
 } from 'lucide-react';
 import { cn } from '../utils/cn';
 
 const ingestionSteps = [
   { id: 'upload', label: 'Upload Files' },
-  { id: 'mapping', label: 'Map Metadata' },
-  { id: 'timepoints', label: 'Time Points' },
-  { id: 'validate', label: 'Validate' },
+  { id: 'study', label: 'Study Type' },
+  { id: 'validate', label: 'Validate & Save' },
 ];
 
 type FileItem = {
@@ -27,32 +26,6 @@ type FileItem = {
   cols?: number;
 };
 
-const templateFields = [
-  { name: 'sample_id', type: 'identifier', required: true },
-  { name: 'subject_id', type: 'identifier', required: true },
-  { name: 'timepoint', type: 'temporal', required: true },
-  { name: 'diagnosis', type: 'categorical', required: false },
-  { name: 'age', type: 'numerical', required: false },
-  { name: 'bmi', type: 'numerical', required: false },
-  { name: 'antibiotics', type: 'categorical', required: false },
-  { name: 'collection_site', type: 'categorical', required: false },
-];
-
-const mockColumns = ['SampleID', 'PatientID', 'Visit', 'Disease', 'Age', 'BMI', 'Abx_use', 'Site', 'Gender'];
-
-const typeIcon = (type: string) => {
-  if (type === 'identifier') return <Hash size={12} className="text-cyan-400" />;
-  if (type === 'temporal') return <Calendar size={12} className="text-violet-400" />;
-  if (type === 'categorical') return <Tag size={12} className="text-blue-400" />;
-  return <Hash size={12} className="text-emerald-400" />;
-};
-
-const typeBadge: Record<string, 'cyan' | 'violet' | 'blue' | 'emerald'> = {
-  identifier: 'cyan',
-  temporal: 'violet',
-  categorical: 'blue',
-  numerical: 'emerald',
-};
 
 function DropZone({ type, label, onDrop }: {
   type: 'abundance' | 'metadata';
@@ -128,16 +101,8 @@ function DropZone({ type, label, onDrop }: {
 export function DataIngestion() {
   const [currentStep, setCurrentStep] = useState(0);
   const [files, setFiles] = useState<FileItem[]>([]);
-  const [mappings, setMappings] = useState<Record<string, string>>({
-    sample_id: 'SampleID',
-    subject_id: 'PatientID',
-    timepoint: '',
-    diagnosis: 'Disease',
-    age: 'Age',
-    bmi: 'BMI',
-  });
-  const [timepointCol, setTimepointCol] = useState('Visit');
-  const [timepointType, setTimepointType] = useState<'ordinal' | 'continuous'>('ordinal');
+  const [isTimeSeries, setIsTimeSeries] = useState(false);
+  const [savedToDatabase, setSavedToDatabase] = useState(false);
 
   const addFile = (f: FileItem) => {
     setFiles(prev => {
@@ -153,24 +118,23 @@ export function DataIngestion() {
 
   const canProceed = [
     files.length === 2,
-    Object.values(mappings).filter(Boolean).length >= 3,
-    !!timepointCol,
+    true,
     true,
   ][currentStep];
 
   return (
     <PageLayout
       title="Data Ingestion"
-      subtitle="Step 1 of 4 — Upload & configure your dataset"
+      subtitle="Step 1 of 3 — Upload & configure your dataset"
       actions={
         <Button
           variant="primary"
           size="sm"
           icon={<ArrowRight size={14} />}
           disabled={!canProceed}
-          onClick={() => currentStep < 3 && setCurrentStep(s => s + 1)}
+          onClick={() => currentStep < 2 && setCurrentStep(s => s + 1)}
         >
-          {currentStep === 3 ? 'Finalize Dataset' : 'Continue'}
+          {currentStep === 2 ? 'Finalize Dataset' : 'Continue'}
         </Button>
       }
     >
@@ -184,6 +148,51 @@ export function DataIngestion() {
         {/* Step 0: Upload */}
         {currentStep === 0 && (
           <div className="space-y-6">
+            <Card className="p-4">
+              <CardHeader>
+                <div>
+                  <p className="text-sm font-semibold text-slate-200">Sample Input Shape</p>
+                  <p className="text-xs text-slate-500">SampleID in column A, taxa abundances across columns.</p>
+                </div>
+                <Badge variant="muted">SampleID × Taxa</Badge>
+              </CardHeader>
+              <CardBody className="pt-0">
+                <div className="rounded-xl border border-slate-800 overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[11px] text-slate-400">
+                      <thead className="bg-slate-900/70 text-slate-500">
+                        <tr>
+                          <th className="px-3 py-2 text-left font-semibold">SampleID</th>
+                          <th className="px-3 py-2 text-left font-semibold">phylum_Actinobacteria</th>
+                          <th className="px-3 py-2 text-left font-semibold">phylum_Bacteroidetes</th>
+                          <th className="px-3 py-2 text-left font-semibold">phylum_Firmicutes</th>
+                          <th className="px-3 py-2 text-left font-semibold">phylum_Proteobacteria</th>
+                          <th className="px-3 py-2 text-left font-semibold">phylum_Verrucomicrobia</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-900/80">
+                        {[
+                          ['ZOZOW1T-1010', '0.000449469', '0.650866093', '0.225080386', '0.007364381', '0.015835148'],
+                          ['ZOZOW1T-1011', '0.000175673', '0.730517883', '0.184807814', '0.003899937', '0.008186354'],
+                          ['ZOZOW1T-1012', '0.000597467', '0.178363738', '0.796861308', '0.00035848', '0.002788178'],
+                          ['ZOZOW1T-1015', '0.0000575', '0.740725841', '0.226516479', '0.00597684', '0.001206862'],
+                          ['ZOZOW1T-1021', '0.001112673', '0.554579527', '0.364195362', '0.038357929', '0.0000586'],
+                        ].map(row => (
+                          <tr key={row[0]} className="hover:bg-slate-900/40">
+                            {row.map((cell, idx) => (
+                              <td key={`${row[0]}-${idx}`} className={cn('px-3 py-2', idx === 0 && 'text-slate-200 font-semibold')}>
+                                {cell}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </CardBody>
+            </Card>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               {abundanceFile ? (
                 <Card className="p-5 border-emerald-500/20">
@@ -255,7 +264,7 @@ export function DataIngestion() {
             {/* Info panel */}
             <Card className="p-4 border-slate-800/50">
               <div className="flex gap-3">
-                <Info size={16} className="text-cyan-400 flex-shrink-0 mt-0.5" />
+                <Info size={16} className="text-cyan-400 shrink-0 mt-0.5" />
                 <div className="text-xs text-slate-500 space-y-1 leading-relaxed">
                   <p><span className="text-slate-400 font-medium">Abundance Table:</span> OTU/ASV/species-level count matrix (taxa × samples). Supported: .tsv, .csv, .biom (QIIME2)</p>
                   <p><span className="text-slate-400 font-medium">Metadata:</span> Sample annotation table with at minimum a sample ID column and one clinical/environmental variable.</p>
@@ -266,140 +275,74 @@ export function DataIngestion() {
             {files.length === 2 && (
               <div className="flex justify-end">
                 <Button variant="primary" onClick={() => setCurrentStep(1)} icon={<ChevronRight size={15} />}>
-                  Proceed to Mapping
+                  Proceed to Study Type
                 </Button>
               </div>
             )}
           </div>
         )}
 
-        {/* Step 1: Mapping */}
+        {/* Step 1: Study Type */}
         {currentStep === 1 && (
-          <Card>
-            <CardHeader>
-              <div>
-                <p className="text-sm font-semibold text-slate-200">Column Mapping</p>
-                <p className="text-xs text-slate-500">Match your metadata columns to the Atlas template fields</p>
-              </div>
-              <Badge variant="blue">9 columns detected</Badge>
-            </CardHeader>
-            <CardBody>
-              <div className="space-y-3">
-                {templateFields.map(field => (
-                  <div key={field.name} className="grid grid-cols-5 gap-4 items-center py-3 border-b border-slate-900/80 last:border-0">
-                    <div className="col-span-2 flex items-center gap-2">
-                      {typeIcon(field.type)}
-                      <div>
-                        <p className="text-sm font-medium text-slate-300 font-mono">{field.name}</p>
-                        <Badge variant={typeBadge[field.type]} className="mt-0.5">{field.type}</Badge>
-                      </div>
-                    </div>
-                    <div className="col-span-1 text-center">
-                      <ArrowRight size={14} className="text-slate-700 mx-auto" />
-                    </div>
-                    <div className="col-span-2">
-                      <select
-                        className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-300 focus:outline-none focus:border-cyan-500/50 transition-colors"
-                        value={mappings[field.name] || ''}
-                        onChange={e => setMappings(m => ({ ...m, [field.name]: e.target.value }))}
-                      >
-                        <option value="">-- Select column --</option>
-                        {mockColumns.map(c => <option key={c} value={c}>{c}</option>)}
-                      </select>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="flex items-center justify-between mt-4">
-                <Button variant="ghost" size="sm" onClick={() => setCurrentStep(0)}>← Back</Button>
-                <Button variant="primary" size="sm" onClick={() => setCurrentStep(2)} icon={<ChevronRight size={14} />}>
-                  Next: Time Points
-                </Button>
-              </div>
-            </CardBody>
-          </Card>
-        )}
-
-        {/* Step 2: Time Points */}
-        {currentStep === 2 && (
           <div className="space-y-5">
             <Card>
               <CardHeader>
                 <div>
-                  <p className="text-sm font-semibold text-slate-200">Time Point Configuration</p>
-                  <p className="text-xs text-slate-500">Define longitudinal structure of your dataset</p>
+                  <p className="text-sm font-semibold text-slate-200">Study Type</p>
+                  <p className="text-xs text-slate-500">Choose cross-sectional or longitudinal data for downstream processing.</p>
                 </div>
               </CardHeader>
-              <CardBody className="space-y-6">
-                <div>
-                  <label className="text-xs font-semibold text-slate-400 mb-2 block">Timepoint Column</label>
-                  <select
-                    className="w-full md:w-80 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-slate-300 focus:outline-none focus:border-cyan-500/50"
-                    value={timepointCol}
-                    onChange={e => setTimepointCol(e.target.value)}
+              <CardBody className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <button
+                    onClick={() => setIsTimeSeries(false)}
+                    className={cn(
+                      'text-left p-4 rounded-2xl border transition-all duration-200',
+                      !isTimeSeries
+                        ? 'border-cyan-500/40 bg-cyan-500/10 ring-1 ring-cyan-500/20'
+                        : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
+                    )}
                   >
-                    <option value="">-- Select column --</option>
-                    {mockColumns.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold text-slate-400 mb-2 block">Timepoint Scale</label>
-                  <div className="flex gap-3">
-                    {(['ordinal', 'continuous'] as const).map(t => (
-                      <button
-                        key={t}
-                        onClick={() => setTimepointType(t)}
-                        className={cn(
-                          'flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium transition-all',
-                          timepointType === t
-                            ? 'border-cyan-500/50 bg-cyan-500/10 text-cyan-300'
-                            : 'border-slate-800 text-slate-500 hover:border-slate-700'
-                        )}
-                      >
-                        <ToggleLeft size={15} />
-                        {t.charAt(0).toUpperCase() + t.slice(1)}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="text-xs text-slate-600 mt-2">
-                    {timepointType === 'ordinal'
-                      ? 'Visit 1, Visit 2 … — order is preserved, distances are not assumed equal.'
-                      : 'Numeric days/weeks from baseline — exact temporal distances are used in trajectory modelling.'}
-                  </p>
-                </div>
-
-                {timepointCol && (
-                  <div>
-                    <label className="text-xs font-semibold text-slate-400 mb-2 block">Detected Time Points</label>
-                    <div className="flex flex-wrap gap-2">
-                      {['Baseline', 'Week 2', 'Week 4', 'Week 8', 'Week 12', 'Week 24'].map((tp, i) => (
-                        <div key={tp} className={cn(
-                          'flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium',
-                          i === 0 ? 'border-violet-500/40 bg-violet-500/10 text-violet-300' : 'border-slate-800 text-slate-400'
-                        )}>
-                          <Calendar size={11} />
-                          {tp}
-                          {i === 0 && <Badge variant="violet" className="text-[9px] ml-1">reference</Badge>}
-                        </div>
-                      ))}
+                    <div className="w-10 h-10 rounded-xl bg-cyan-500/10 flex items-center justify-center mb-3">
+                      <Layers size={18} className="text-cyan-400" />
                     </div>
-                  </div>
-                )}
+                    <p className="text-sm font-semibold text-slate-200">Cross-sectional</p>
+                    <p className="text-xs text-slate-500 mt-1">Each sample is a single snapshot in time.</p>
+                  </button>
+                  <button
+                    onClick={() => setIsTimeSeries(true)}
+                    className={cn(
+                      'text-left p-4 rounded-2xl border transition-all duration-200',
+                      isTimeSeries
+                        ? 'border-violet-500/40 bg-violet-500/10 ring-1 ring-violet-500/20'
+                        : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
+                    )}
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-violet-500/10 flex items-center justify-center mb-3">
+                      <Clock size={18} className="text-violet-400" />
+                    </div>
+                    <p className="text-sm font-semibold text-slate-200">Time Series</p>
+                    <p className="text-xs text-slate-500 mt-1">Multiple timepoints per subject for trajectory analysis.</p>
+                  </button>
+                </div>
+                <div className="text-xs text-slate-600 bg-slate-900/40 border border-slate-800 rounded-xl p-3">
+                  {isTimeSeries
+                    ? 'Time series keeps visit order and enables trajectory-aware preprocessing later.'
+                    : 'Cross-sectional ignores temporal ordering and treats samples independently.'}
+                </div>
               </CardBody>
             </Card>
-
             <div className="flex items-center justify-between">
-              <Button variant="ghost" size="sm" onClick={() => setCurrentStep(1)}>← Back</Button>
-              <Button variant="primary" size="sm" onClick={() => setCurrentStep(3)} icon={<ChevronRight size={14} />}>
+              <Button variant="ghost" size="sm" onClick={() => setCurrentStep(0)}>← Back</Button>
+              <Button variant="primary" size="sm" onClick={() => setCurrentStep(2)} icon={<ChevronRight size={14} />}>
                 Validate Dataset
               </Button>
             </div>
           </div>
         )}
 
-        {/* Step 3: Validate */}
-        {currentStep === 3 && (
+        {/* Step 2: Validate */}
+        {currentStep === 2 && (
           <div className="space-y-5">
             <Card className="border-emerald-500/20">
               <CardHeader>
@@ -413,16 +356,15 @@ export function DataIngestion() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {[
                     { label: 'Sample ID match', detail: '312 / 312 samples matched across files', ok: true },
-                    { label: 'Required fields mapped', detail: 'sample_id, subject_id, timepoint ✓', ok: true },
                     { label: 'No duplicate samples', detail: 'All sample IDs are unique', ok: true },
                     { label: 'Missing values', detail: '4.2% missing in BMI column (acceptable)', ok: true },
                     { label: 'Count data integrity', detail: 'All values ≥ 0, integer format', ok: true },
-                    { label: 'Timepoint column', detail: `"${timepointCol || 'Visit'}" · 6 unique timepoints`, ok: true },
+                    { label: 'Study type', detail: isTimeSeries ? 'Time series enabled' : 'Cross-sectional mode', ok: true },
                   ].map(check => (
                     <div key={check.label} className="flex items-start gap-3 p-3 bg-slate-900/40 rounded-xl">
                       {check.ok
-                        ? <CheckCircle size={15} className="text-emerald-400 mt-0.5 flex-shrink-0" />
-                        : <AlertCircle size={15} className="text-rose-400 mt-0.5 flex-shrink-0" />}
+                        ? <CheckCircle size={15} className="text-emerald-400 mt-0.5 shrink-0" />
+                        : <AlertCircle size={15} className="text-rose-400 mt-0.5 shrink-0" />}
                       <div>
                         <p className="text-xs font-semibold text-slate-300">{check.label}</p>
                         <p className="text-xs text-slate-500 mt-0.5">{check.detail}</p>
@@ -438,7 +380,7 @@ export function DataIngestion() {
               {[
                 { label: 'Taxa', value: '2,847', color: 'text-cyan-400' },
                 { label: 'Samples', value: '312', color: 'text-blue-400' },
-                { label: 'Timepoints', value: '6', color: 'text-violet-400' },
+                { label: 'Study', value: isTimeSeries ? 'Longitudinal' : 'Cross-sec', color: 'text-violet-400' },
                 { label: 'Subjects', value: '52', color: 'text-emerald-400' },
               ].map(s => (
                 <Card key={s.label} className="p-4 text-center">
@@ -449,9 +391,16 @@ export function DataIngestion() {
             </div>
 
             <div className="flex items-center justify-between">
-              <Button variant="ghost" size="sm" onClick={() => setCurrentStep(2)}>← Back</Button>
+              <Button variant="ghost" size="sm" onClick={() => setCurrentStep(1)}>← Back</Button>
               <div className="flex items-center gap-3">
-                <Button variant="secondary" size="sm" icon={<CloudUpload size={14} />}>Save Dataset</Button>
+                <Button
+                  variant={savedToDatabase ? 'primary' : 'secondary'}
+                  size="sm"
+                  icon={<CloudUpload size={14} />}
+                  onClick={() => setSavedToDatabase(true)}
+                >
+                  {savedToDatabase ? 'Saved to Database' : 'Save Dataset'}
+                </Button>
                 <Button variant="primary" size="md" icon={<ArrowRight size={14} />}>
                   Proceed to Pre-processing
                 </Button>

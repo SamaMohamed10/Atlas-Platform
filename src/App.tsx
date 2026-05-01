@@ -3,7 +3,6 @@ import { Sidebar } from './components/layout/Sidebar';
 import { Dashboard } from './pages/Dashboard';
 import { DataIngestion } from './pages/DataIngestion';
 import { Pipeline } from './pages/Pipeline';
-import { ModelSelection } from './pages/ModelSelection';
 import { Evaluation } from './pages/Evaluation';
 import { Experiments } from './pages/Experiments';
 import { Settings } from './pages/Settings';
@@ -20,7 +19,7 @@ function AppShell() {
           <Route path="/" element={<Dashboard />} />
           <Route path="/ingest" element={<DataIngestion />} />
           <Route path="/pipeline" element={<Pipeline />} />
-          <Route path="/models" element={<ModelSelection />} />
+          <Route path="/models" element={<Navigate to="/pipeline" replace />} />
           <Route path="/evaluation" element={<Evaluation />} />
           <Route path="/experiments" element={<Experiments />} />
           <Route path="/settings" element={<Settings />} />

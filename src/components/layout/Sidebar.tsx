@@ -5,7 +5,6 @@ import {
   LayoutDashboard,
   Upload,
   Sliders,
-  BrainCircuit,
   BarChart3,
   FlaskConical,
   Settings,
@@ -20,9 +19,8 @@ const navItems = [
     items: [
       { path: '/', label: 'Dashboard', icon: LayoutDashboard },
       { path: '/ingest', label: 'Data Ingestion', icon: Upload, badge: '1' },
-      { path: '/pipeline', label: 'Pre-processing', icon: Sliders, badge: '2' },
-      { path: '/models', label: 'Model Selection', icon: BrainCircuit, badge: '3' },
-      { path: '/evaluation', label: 'Evaluation', icon: BarChart3, badge: '4' },
+      { path: '/pipeline', label: 'Pipeline Builder', icon: Sliders, badge: '2' },
+      { path: '/evaluation', label: 'Evaluation', icon: BarChart3, badge: '3' },
     ],
   },
   {
