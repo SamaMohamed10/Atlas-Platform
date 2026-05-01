@@ -10,6 +10,7 @@ if __name__ == "__main__":
         sys.path.append(backend_root)
 
 from app.api.auth import router as auth_router
+from app.api.dashboard import router as dashboard_router
 from app.api.pipelines import router as pipelines_router
 from app.core.database import Base, engine
 
@@ -41,6 +42,7 @@ app = FastAPI(
 )
 
 app.include_router(auth_router)
+app.include_router(dashboard_router)
 app.include_router(pipelines_router)
 
 

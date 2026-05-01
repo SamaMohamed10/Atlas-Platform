@@ -1,12 +1,11 @@
 from __future__ import annotations
 import logging
-
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token, hash_password, verify_password
 from app.domain.auth import AuthResponse, LoginRequest, ScientistResponse, SignUpRequest
 from app.models.scientist import Scientist
+from app.repositories.base import BaseRepository
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +26,8 @@ def _normalize_email(email: str) -> str:
 async def sign_up_scientist(session: AsyncSession, request: SignUpRequest) -> AuthResponse:
     email = _normalize_email(request.email)
 
-    existing_scientist = await session.scalar(select(Scientist).where(Scientist.email == email))
+    repo = BaseRepository(session, Scientist)
+    existing_scientist = await repo.get_one(Scientist.email == email)
     if existing_scientist is not None:
         logger.warning("Attempt to register with an email that is already in use")
         raise EmailAlreadyRegisteredError("Email is already registered")
@@ -37,9 +37,7 @@ async def sign_up_scientist(session: AsyncSession, request: SignUpRequest) -> Au
         email=email,
         password=hash_password(request.password),
     )
-    session.add(scientist)
-    await session.commit()
-    await session.refresh(scientist)
+    await repo.add(scientist)
 
     token = create_access_token(str(scientist.id))
     return AuthResponse(
@@ -51,7 +49,8 @@ async def sign_up_scientist(session: AsyncSession, request: SignUpRequest) -> Au
 async def login_scientist(session: AsyncSession, request: LoginRequest) -> AuthResponse:
     email = _normalize_email(request.email)
 
-    scientist = await session.scalar(select(Scientist).where(Scientist.email == email))
+    repo = BaseRepository(session, Scientist)
+    scientist = await repo.get_one(Scientist.email == email)
     if scientist is None or not verify_password(request.password, scientist.password):
         logger.warning("Failed login attempt with invalid credentials")
         raise InvalidCredentialsError("Invalid email or password")
