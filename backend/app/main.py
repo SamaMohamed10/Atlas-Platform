@@ -12,6 +12,7 @@ if __name__ == "__main__":
 from app.api.auth import router as auth_router
 from app.api.dashboard import router as dashboard_router
 from app.api.pipelines import router as pipelines_router
+from app.api.ingestion import router as ingestion_router
 from app.core.database import Base, engine
 
 # Import models so SQLAlchemy metadata includes all ER entities.
@@ -44,6 +45,7 @@ app = FastAPI(
 app.include_router(auth_router)
 app.include_router(dashboard_router)
 app.include_router(pipelines_router)
+app.include_router(ingestion_router)
 
 
 @app.get("/health")
