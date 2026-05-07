@@ -17,28 +17,17 @@ echo ""
 
 # Check if migrations should be run
 # DEFAULT: Run migrations (this is the safe default)
-RUN_MIGRATIONS="${RUN_MIGRATIONS:-1}"
+RUN_MIGRATIONS="${RUN_MIGRATIONS:-0}"
 
 if [ "$RUN_MIGRATIONS" != "0" ] && [ "$RUN_MIGRATIONS" != "false" ] && [ "$RUN_MIGRATIONS" != "no" ]; then
     echo "[$(date +'%Y-%m-%d %H:%M:%S')] Step 1: Running Alembic migrations..."
-    echo "  ✓ Alembic is the SOURCE OF TRUTH for schema"
-    echo "  ✓ Migrations rebuild schema from scratch if needed"
+    echo "  ⚠ NOTE: Running migrations from the backend is disabled by default in this simplified setup."
+    echo "  ⚠ To run migrations, use: docker compose run --rm migrate"
     echo ""
-    
-    # Run migrations and capture output
-    if alembic upgrade head; then
-        echo "[$(date +'%Y-%m-%d %H:%M:%S')] ✓ Migrations completed successfully"
-    else
-        MIGRATION_EXIT_CODE=$?
-        echo "[$(date +'%Y-%m-%d %H:%M:%S')] ✗ Migrations failed with exit code $MIGRATION_EXIT_CODE"
-        exit $MIGRATION_EXIT_CODE
-    fi
 else
     echo "[$(date +'%Y-%m-%d %H:%M:%S')] Skipping migrations (RUN_MIGRATIONS=$RUN_MIGRATIONS)"
-    echo "  ⚠ WARNING: If database doesn't exist or is corrupted,"
-    echo "           the app will fail when trying to access tables"
-    echo ""
 fi
+    
 
 echo ""
 echo "============================================"

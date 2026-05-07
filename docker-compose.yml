@@ -30,7 +30,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:123456789@database:5432/atlas_db
       APP_ENV: development
-      RUN_MIGRATIONS: 1
+      RUN_MIGRATIONS: 0
     volumes:
       - ./backend:/app
     depends_on:
@@ -49,6 +49,22 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  migrate:
+    build:
+      context: ./backend
+    container_name: atlas-migrate
+    restart: "no"
+    command: alembic upgrade head
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:123456789@database:5432/atlas_db
+    volumes:
+      - ./backend:/app
+    depends_on:
+      database:
+        condition: service_healthy
 
 volumes:
   pg-data:
