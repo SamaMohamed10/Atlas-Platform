@@ -10,6 +10,7 @@ if __name__ == "__main__":
         sys.path.append(backend_root)
 
 from app.api.auth import router as auth_router
+from app.api.chat import router as chat_router
 from app.api.dashboard import router as dashboard_router
 from app.api.pipelines import router as pipelines_router
 from app.api.ingestion import router as ingestion_router
@@ -40,6 +41,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Atlas Backend", version="0.1.0", lifespan=lifespan)
 
 app.include_router(auth_router)
+app.include_router(chat_router)
 app.include_router(dashboard_router)
 app.include_router(pipelines_router)
 app.include_router(ingestion_router)
