@@ -14,6 +14,7 @@ from app.api.dashboard import router as dashboard_router
 from app.api.pipelines import router as pipelines_router
 from app.api.ingestion import router as ingestion_router
 from app.core.database import Base, engine
+from app.api.ai_models import router as ai_models_router
 
 # Import models so SQLAlchemy metadata includes all ER entities.
 # Moving this to the top level is generally cleaner, though inside the lifespan works too.
@@ -26,9 +27,9 @@ async def lifespan(app: FastAPI):
     print("Initializing Atlas Backend database...")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    
+
     yield  # The application runs and serves requests while yielded
-    
+
     # --- SHUTDOWN LOGIC ---
     # You can cleanly close your async engine connections here when the container stops
     print("Shutting down and cleaning up resources...")
@@ -36,16 +37,13 @@ async def lifespan(app: FastAPI):
 
 
 # Initialize FastAPI with the lifespan context manager
-app = FastAPI(
-    title="Atlas Backend", 
-    version="0.1.0",
-    lifespan=lifespan
-)
+app = FastAPI(title="Atlas Backend", version="0.1.0", lifespan=lifespan)
 
 app.include_router(auth_router)
 app.include_router(dashboard_router)
 app.include_router(pipelines_router)
 app.include_router(ingestion_router)
+app.include_router(ai_models_router)
 
 
 @app.get("/health")
