@@ -15,7 +15,6 @@ from app.api.dashboard import router as dashboard_router
 from app.api.pipelines import router as pipelines_router
 from app.api.ingestion import router as ingestion_router
 from app.core.database import Base, engine
-from app.core.db_validation import initialize_database_alembic
 
 # Import models so SQLAlchemy metadata includes all ER entities.
 # Moving this to the top level is generally cleaner, though inside the lifespan works too.
@@ -26,9 +25,6 @@ from app.models import *  # noqa: F401
 async def lifespan(app: FastAPI):
     # --- STARTUP LOGIC ---
     print("Initializing Atlas Backend...")
-    
-    # Validate database state (Alembic migrations should have already run via entrypoint.sh)
-    await initialize_database_alembic(engine, Base.metadata)
     
     yield  # The application runs and serves requests while yielded
     
