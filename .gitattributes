@@ -1,0 +1,9 @@
+* text=auto
+
+# Shell scripts must stay Unix-formatted for Linux containers
+*.sh text eol=lf
+
+# Keep Docker-related files Unix-formatted too
+Dockerfile text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
