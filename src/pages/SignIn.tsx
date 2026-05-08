@@ -11,12 +11,12 @@ export function SignIn() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
 
-    const result = signInUser({ email, password });
+    const result = await signInUser({ email, password });
 
     if (!result.ok) {
       setError(result.error);

@@ -13,7 +13,7 @@ export function SignUp() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -23,7 +23,7 @@ export function SignUp() {
     }
 
     setLoading(true);
-    const result = registerUser({ name, email, password });
+    const result = await registerUser({ name, email, password });
 
     if (!result.ok) {
       setError(result.error);
@@ -83,7 +83,7 @@ export function SignUp() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full pl-9 pr-3 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-sm text-slate-300 focus:outline-none focus:border-cyan-500/50"
-                placeholder="At least 6 characters"
+                placeholder="At least 8 characters"
                 autoComplete="new-password"
               />
             </div>

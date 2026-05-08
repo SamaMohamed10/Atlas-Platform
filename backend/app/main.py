@@ -3,6 +3,7 @@ import sys
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 if __name__ == "__main__":
     backend_root = os.path.dirname(os.path.dirname(__file__))
@@ -39,6 +40,23 @@ async def lifespan(app: FastAPI):
 
 # Initialize FastAPI with the lifespan context manager
 app = FastAPI(title="Atlas Backend", version="0.1.0", lifespan=lifespan)
+
+allowed_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ALLOW_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip()
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 app.include_router(auth_router)
 app.include_router(chat_router)

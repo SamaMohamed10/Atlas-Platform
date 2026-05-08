@@ -1,22 +1,29 @@
 import { useEffect, useState } from 'react';
 
 export type AuthUser = {
-  id: string;
+  id: number;
   name: string;
   email: string;
 };
 
-type StoredUser = AuthUser & {
-  password: string;
-};
-
 type AuthState = {
-  users: AuthUser[];
   currentUser: AuthUser | null;
+  accessToken: string | null;
 };
 
-const USERS_STORAGE_KEY = 'atlas-users';
-const SESSION_STORAGE_KEY = 'atlas-session-user-id';
+type AuthResponse = {
+  access_token: string;
+  token_type: 'bearer';
+  scientist: {
+    id: number;
+    full_name: string;
+    email: string;
+  };
+};
+
+const API_BASE_URL = (import.meta.env.VITE_API_URL ?? 'http://localhost:8000').replace(/\/+$/, '');
+const AUTH_USER_STORAGE_KEY = 'atlas-auth-user';
+const AUTH_TOKEN_STORAGE_KEY = 'atlas-auth-token';
 
 const listeners: Array<() => void> = [];
 
@@ -24,57 +31,47 @@ function emit() {
   listeners.forEach((fn) => fn());
 }
 
-function toPublicUser(user: StoredUser): AuthUser {
-  return {
-    id: user.id,
-    name: user.name,
-    email: user.email,
-  };
-}
-
-function readStoredUsers(): StoredUser[] {
-  if (typeof window === 'undefined') return [];
+function readStoredUser(): AuthUser | null {
+  if (typeof window === 'undefined') return null;
 
   try {
-    const raw = window.localStorage.getItem(USERS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as StoredUser[];
-    if (!Array.isArray(parsed)) return [];
+    const raw = window.localStorage.getItem(AUTH_USER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthUser;
+    if (!parsed || typeof parsed.id !== 'number') return null;
     return parsed;
   } catch {
-    return [];
+    return null;
   }
 }
 
-function writeStoredUsers(users: StoredUser[]) {
+function writeStoredUser(user: AuthUser | null) {
   if (typeof window === 'undefined') return;
-  window.localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users));
-}
-
-function readSessionUserId(): string | null {
-  if (typeof window === 'undefined') return null;
-  return window.localStorage.getItem(SESSION_STORAGE_KEY);
-}
-
-function writeSessionUserId(userId: string | null) {
-  if (typeof window === 'undefined') return;
-
-  if (userId) {
-    window.localStorage.setItem(SESSION_STORAGE_KEY, userId);
+  if (!user) {
+    window.localStorage.removeItem(AUTH_USER_STORAGE_KEY);
     return;
   }
+  window.localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(user));
+}
 
-  window.localStorage.removeItem(SESSION_STORAGE_KEY);
+function readStoredToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+}
+
+function writeStoredToken(token: string | null) {
+  if (typeof window === 'undefined') return;
+  if (!token) {
+    window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    return;
+  }
+  window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
 }
 
 function buildInitialState(): AuthState {
-  const storedUsers = readStoredUsers();
-  const sessionUserId = readSessionUserId();
-  const current = storedUsers.find((u) => u.id === sessionUserId) ?? null;
-
   return {
-    users: storedUsers.map(toPublicUser),
-    currentUser: current ? toPublicUser(current) : null,
+    currentUser: readStoredUser(),
+    accessToken: readStoredToken(),
   };
 }
 
@@ -89,38 +86,70 @@ export function getAuthState(): AuthState {
   return state;
 }
 
-export function registerUser(input: { name: string; email: string; password: string }) {
+async function requestAuth<T>(path: string, body: Record<string, unknown>) {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    let message = 'Unexpected error. Please try again.';
+    try {
+      const payload = (await response.json()) as { detail?: string };
+      if (payload?.detail) message = payload.detail;
+    } catch {
+      // Ignore JSON parsing errors and fall back to a generic message.
+    }
+    return { ok: false as const, error: message };
+  }
+
+  const data = (await response.json()) as T;
+  return { ok: true as const, data };
+}
+
+function storeAuthSession(payload: AuthResponse) {
+  const user: AuthUser = {
+    id: payload.scientist.id,
+    name: payload.scientist.full_name,
+    email: payload.scientist.email,
+  };
+
+  writeStoredUser(user);
+  writeStoredToken(payload.access_token);
+  syncStateFromStorage();
+  return user;
+}
+
+export async function registerUser(input: { name: string; email: string; password: string }) {
   const name = input.name.trim();
   const email = input.email.trim().toLowerCase();
   const password = input.password;
 
   if (!name) return { ok: false as const, error: 'Name is required.' };
   if (!email) return { ok: false as const, error: 'Email is required.' };
-  if (!password || password.length < 6) {
-    return { ok: false as const, error: 'Password must be at least 6 characters.' };
+  if (!password || password.length < 8) {
+    return { ok: false as const, error: 'Password must be at least 8 characters.' };
   }
 
-  const users = readStoredUsers();
-  if (users.some((u) => u.email.toLowerCase() === email)) {
-    return { ok: false as const, error: 'An account with this email already exists.' };
+  try {
+    const result = await requestAuth<AuthResponse>('/auth/signup', {
+      full_name: name,
+      email,
+      password,
+    });
+
+    if (!result.ok) return result;
+    const user = storeAuthSession(result.data);
+    return { ok: true as const, user };
+  } catch {
+    return { ok: false as const, error: 'Unable to reach the server.' };
   }
-
-  const user: StoredUser = {
-    id: `usr-${Date.now()}`,
-    name,
-    email,
-    password,
-  };
-
-  const updatedUsers = [...users, user];
-  writeStoredUsers(updatedUsers);
-  writeSessionUserId(user.id);
-  syncStateFromStorage();
-
-  return { ok: true as const, user: toPublicUser(user) };
 }
 
-export function signInUser(input: { email: string; password: string }) {
+export async function signInUser(input: { email: string; password: string }) {
   const email = input.email.trim().toLowerCase();
   const password = input.password;
 
@@ -128,21 +157,23 @@ export function signInUser(input: { email: string; password: string }) {
     return { ok: false as const, error: 'Enter your email and password.' };
   }
 
-  const users = readStoredUsers();
-  const match = users.find((u) => u.email.toLowerCase() === email && u.password === password);
+  try {
+    const result = await requestAuth<AuthResponse>('/auth/login', {
+      email,
+      password,
+    });
 
-  if (!match) {
-    return { ok: false as const, error: 'Invalid email or password.' };
+    if (!result.ok) return result;
+    const user = storeAuthSession(result.data);
+    return { ok: true as const, user };
+  } catch {
+    return { ok: false as const, error: 'Unable to reach the server.' };
   }
-
-  writeSessionUserId(match.id);
-  syncStateFromStorage();
-
-  return { ok: true as const, user: toPublicUser(match) };
 }
 
 export function signOutUser() {
-  writeSessionUserId(null);
+  writeStoredUser(null);
+  writeStoredToken(null);
   syncStateFromStorage();
 }
 

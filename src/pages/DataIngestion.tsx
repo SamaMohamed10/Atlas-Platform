@@ -1,4 +1,5 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
+import type { ChangeEvent } from 'react';
 import { PageLayout } from '../components/layout/PageLayout';
 import { Card, CardBody, CardHeader } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
@@ -10,9 +11,11 @@ import {
   ArrowRight, CloudUpload, Layers, Clock,
 } from 'lucide-react';
 import { cn } from '../utils/cn';
+import { useAuthStore } from '../store/authStore';
 
 const ingestionSteps = [
   { id: 'upload', label: 'Upload Files' },
+  { id: 'columns', label: 'Column Mapping' },
   { id: 'study', label: 'Study Type' },
   { id: 'validate', label: 'Validate & Save' },
 ];
@@ -24,6 +27,46 @@ type FileItem = {
   status: 'ready' | 'error';
   rows?: number;
   cols?: number;
+  file?: File;
+};
+
+type IngestedFileInfo = {
+  file_name: string;
+  storage_key: string;
+  storage_provider: string;
+  size_bytes: number;
+  content_hash: string;
+  integrity_hash: string;
+  row_count: number | null;
+  column_count: number | null;
+  encryption: string | null;
+};
+
+type IngestionResponse = {
+  data_id: number;
+  data_file: IngestedFileInfo;
+  metadata_file: IngestedFileInfo | null;
+};
+
+const API_BASE_URL = (import.meta.env.VITE_API_URL ?? 'http://localhost:8000').replace(/\/+$/, '');
+const CSV_LIKE_EXTENSIONS = ['.csv', '.tsv'];
+
+const normalizeHeader = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const findHeaderMatch = (columns: string[], candidates: string[]) => {
+  const normalized = columns.map(col => ({ raw: col, normalized: normalizeHeader(col) }));
+  for (const candidate of candidates) {
+    const match = normalized.find(col => col.normalized === normalizeHeader(candidate));
+    if (match) return match.raw;
+  }
+  return '';
+};
+
+const inferDelimiter = (headerLine: string, filename: string) => {
+  if (filename.toLowerCase().endsWith('.tsv')) return '\t';
+  const commaCount = headerLine.split(',').length;
+  const tabCount = headerLine.split('\t').length;
+  return tabCount > commaCount ? '\t' : ',';
 };
 
 
@@ -33,37 +76,39 @@ function DropZone({ type, label, onDrop }: {
   onDrop: (f: FileItem) => void;
 }) {
   const [dragging, setDragging] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const acceptedExtensions = ['.csv', '.tsv', '.xlsx'];
 
   const handleDrag = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     setDragging(e.type === 'dragover');
   }, []);
 
+  const handleFile = useCallback((file: File) => {
+    onDrop({
+      name: file.name,
+      size: file.size,
+      type,
+      status: 'ready',
+      file,
+    });
+  }, [onDrop, type]);
+
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     setDragging(false);
     const file = e.dataTransfer.files[0];
-    if (file) {
-      onDrop({
-        name: file.name,
-        size: file.size,
-        type,
-        status: 'ready',
-        rows: type === 'abundance' ? 2847 : 312,
-        cols: type === 'abundance' ? 314 : 9,
-      });
-    }
-  }, [type, onDrop]);
+    if (file) handleFile(file);
+  }, [handleFile]);
 
   const handleClick = () => {
-    onDrop({
-      name: type === 'abundance' ? 'hmp2_abundance.tsv' : 'hmp2_metadata.csv',
-      size: type === 'abundance' ? 4200000 : 48000,
-      type,
-      status: 'ready',
-      rows: type === 'abundance' ? 2847 : 312,
-      cols: type === 'abundance' ? 314 : 9,
-    });
+    inputRef.current?.click();
+  };
+
+  const handleSelect = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) handleFile(file);
+    e.target.value = '';
   };
 
   return (
@@ -90,34 +135,189 @@ function DropZone({ type, label, onDrop }: {
       <p className="text-sm font-semibold text-slate-300 mb-1">{label}</p>
       <p className="text-xs text-slate-600 mb-3">Drop file here or click to browse</p>
       <div className="flex items-center justify-center gap-2 flex-wrap">
-        {(type === 'abundance' ? ['.tsv', '.csv', '.biom'] : ['.csv', '.xlsx', '.tsv']).map(ext => (
+        {acceptedExtensions.map(ext => (
           <Badge key={ext} variant="muted" className="text-[10px]">{ext}</Badge>
         ))}
       </div>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={acceptedExtensions.join(',')}
+        className="hidden"
+        onChange={handleSelect}
+      />
     </div>
   );
 }
 
 export function DataIngestion() {
+  const { accessToken } = useAuthStore();
   const [currentStep, setCurrentStep] = useState(0);
   const [files, setFiles] = useState<FileItem[]>([]);
+  const [metadataColumns, setMetadataColumns] = useState<string[]>([]);
+  const [sampleIdColumn, setSampleIdColumn] = useState('');
+  const [patientIdColumn, setPatientIdColumn] = useState('');
+  const [isParsingColumns, setIsParsingColumns] = useState(false);
+  const [columnParseError, setColumnParseError] = useState<string | null>(null);
   const [isTimeSeries, setIsTimeSeries] = useState(false);
   const [savedToDatabase, setSavedToDatabase] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [ingestionId, setIngestionId] = useState<number | null>(null);
+
+  const loadMetadataColumns = useCallback(async (file: File) => {
+    setIsParsingColumns(true);
+    setColumnParseError(null);
+    setMetadataColumns([]);
+
+    const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+    if (!CSV_LIKE_EXTENSIONS.includes(extension)) {
+      setIsParsingColumns(false);
+      setColumnParseError('Column mapping is only available for CSV/TSV metadata files.');
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const headerLine = lines[0];
+      if (!headerLine) {
+        setColumnParseError('Metadata file appears to be empty.');
+        return;
+      }
+      const delimiter = inferDelimiter(headerLine, file.name);
+      const columns = headerLine.split(delimiter).map(col => col.trim()).filter(Boolean);
+      if (columns.length === 0) {
+        setColumnParseError('Unable to detect metadata columns.');
+        return;
+      }
+
+      const sampleCandidates = ['sample_id', 'sampleid', 'sample', 'sample-id', 'sample id'];
+      const patientCandidates = ['patient_id', 'patientid', 'subject_id', 'subjectid', 'subject', 'patient', 'subject-id', 'patient-id'];
+
+      setMetadataColumns(columns);
+      setSampleIdColumn(findHeaderMatch(columns, sampleCandidates) || columns[0]);
+      setPatientIdColumn(findHeaderMatch(columns, patientCandidates) || columns[1] || columns[0]);
+    } catch {
+      setColumnParseError('Unable to read metadata columns.');
+    } finally {
+      setIsParsingColumns(false);
+    }
+  }, []);
 
   const addFile = (f: FileItem) => {
+    setSavedToDatabase(false);
+    setUploadError(null);
+    setIngestionId(null);
     setFiles(prev => {
       const filtered = prev.filter(p => p.type !== f.type);
       return [...filtered, f];
     });
+    if (f.type === 'metadata') {
+      if (f.file) {
+        void loadMetadataColumns(f.file);
+      } else {
+        setMetadataColumns([]);
+        setSampleIdColumn('');
+        setPatientIdColumn('');
+      }
+    }
   };
 
-  const removeFile = (type: string) => setFiles(prev => prev.filter(f => f.type !== type));
+  const removeFile = (type: string) => {
+    setSavedToDatabase(false);
+    setUploadError(null);
+    setIngestionId(null);
+    setFiles(prev => prev.filter(f => f.type !== type));
+    if (type === 'metadata') {
+      setMetadataColumns([]);
+      setSampleIdColumn('');
+      setPatientIdColumn('');
+      setColumnParseError(null);
+    }
+  };
 
   const abundanceFile = files.find(f => f.type === 'abundance');
   const metadataFile = files.find(f => f.type === 'metadata');
+  const mappingReady = sampleIdColumn.length > 0 && patientIdColumn.length > 0 && sampleIdColumn !== patientIdColumn;
 
+  const handleUpload = useCallback(async () => {
+    setUploadError(null);
+    if (!accessToken) {
+      setUploadError('Please sign in to upload datasets.');
+      return;
+    }
+    if (!abundanceFile?.file) {
+      setUploadError('Please upload the abundance table.');
+      return;
+    }
+    if (!metadataFile?.file) {
+      setUploadError('Please upload the metadata file.');
+      return;
+    }
+    if (!mappingReady) {
+      setUploadError('Select both Sample ID and Patient ID columns.');
+      return;
+    }
+
+    setUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('data_file', abundanceFile.file);
+      formData.append('metadata_file', metadataFile.file);
+      formData.append('sample_id_header', sampleIdColumn);
+      formData.append('patient_id_header', patientIdColumn);
+      formData.append('is_time_series', String(isTimeSeries));
+
+      const response = await fetch(`${API_BASE_URL}/ingestion/upload`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: formData,
+      });
+
+      if (!response.ok) {
+        let message = 'Unable to upload dataset.';
+        try {
+          const payload = (await response.json()) as { detail?: string };
+          if (payload?.detail) message = payload.detail;
+        } catch {
+          // Ignore JSON parsing errors.
+        }
+        throw new Error(message);
+      }
+
+      const payload = (await response.json()) as IngestionResponse;
+      setIngestionId(payload.data_id);
+      setSavedToDatabase(true);
+
+      setFiles(prev => prev.map(file => {
+        if (file.type === 'abundance') {
+          return {
+            ...file,
+            rows: payload.data_file.row_count ?? file.rows,
+            cols: payload.data_file.column_count ?? file.cols,
+          };
+        }
+        if (file.type === 'metadata' && payload.metadata_file) {
+          return {
+            ...file,
+            rows: payload.metadata_file.row_count ?? file.rows,
+            cols: payload.metadata_file.column_count ?? file.cols,
+          };
+        }
+        return file;
+      }));
+    } catch (error) {
+      setUploadError(error instanceof Error ? error.message : 'Unable to upload dataset.');
+    } finally {
+      setUploading(false);
+    }
+  }, [abundanceFile, accessToken, isTimeSeries, mappingReady, metadataFile, patientIdColumn, sampleIdColumn]);
   const canProceed = [
     files.length === 2,
+    mappingReady,
     true,
     true,
   ][currentStep];
@@ -125,16 +325,16 @@ export function DataIngestion() {
   return (
     <PageLayout
       title="Data Ingestion"
-      subtitle="Step 1 of 3 — Upload & configure your dataset"
+      subtitle="Step 1 of 4 — Upload & configure your dataset"
       actions={
         <Button
           variant="primary"
           size="sm"
           icon={<ArrowRight size={14} />}
           disabled={!canProceed}
-          onClick={() => currentStep < 2 && setCurrentStep(s => s + 1)}
+          onClick={() => currentStep < 3 && setCurrentStep(s => s + 1)}
         >
-          {currentStep === 2 ? 'Finalize Dataset' : 'Continue'}
+          {currentStep === 3 ? 'Finalize Dataset' : 'Continue'}
         </Button>
       }
     >
@@ -266,7 +466,7 @@ export function DataIngestion() {
               <div className="flex gap-3">
                 <Info size={16} className="text-cyan-400 shrink-0 mt-0.5" />
                 <div className="text-xs text-slate-500 space-y-1 leading-relaxed">
-                  <p><span className="text-slate-400 font-medium">Abundance Table:</span> OTU/ASV/species-level count matrix (taxa × samples). Supported: .tsv, .csv, .biom (QIIME2)</p>
+                  <p><span className="text-slate-400 font-medium">Abundance Table:</span> OTU/ASV/species-level count matrix (taxa × samples). Supported: .tsv, .csv, .xlsx</p>
                   <p><span className="text-slate-400 font-medium">Metadata:</span> Sample annotation table with at minimum a sample ID column and one clinical/environmental variable.</p>
                 </div>
               </div>
@@ -275,15 +475,122 @@ export function DataIngestion() {
             {files.length === 2 && (
               <div className="flex justify-end">
                 <Button variant="primary" onClick={() => setCurrentStep(1)} icon={<ChevronRight size={15} />}>
-                  Proceed to Study Type
+                  Proceed to Column Mapping
                 </Button>
               </div>
             )}
           </div>
         )}
 
-        {/* Step 1: Study Type */}
+        {/* Step 1: Column Mapping */}
         {currentStep === 1 && (
+          <div className="space-y-5">
+            <Card>
+              <CardHeader>
+                <div>
+                  <p className="text-sm font-semibold text-slate-200">Map Column Names</p>
+                  <p className="text-xs text-slate-500">Identify the columns that represent sample IDs and patient IDs.</p>
+                </div>
+                <Badge variant="muted">Metadata Columns</Badge>
+              </CardHeader>
+              <CardBody className="space-y-4">
+                {isParsingColumns && (
+                  <div className="text-xs text-slate-500 bg-slate-900/40 border border-slate-800 rounded-xl p-3">
+                    Reading metadata columns...
+                  </div>
+                )}
+
+                {columnParseError && (
+                  <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-xl p-3">
+                    {columnParseError}
+                  </div>
+                )}
+
+                {!isParsingColumns && metadataColumns.length === 0 && !columnParseError && (
+                  <div className="text-xs text-slate-500 bg-slate-900/40 border border-slate-800 rounded-xl p-3">
+                    Upload a metadata file to inspect column names.
+                  </div>
+                )}
+
+                {metadataColumns.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {metadataColumns.map(col => (
+                      <Badge key={col} variant="muted" className="text-[11px]">{col}</Badge>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-slate-300">Sample ID column</p>
+                    {metadataColumns.length > 0 ? (
+                      <select
+                        value={sampleIdColumn}
+                        onChange={event => setSampleIdColumn(event.target.value)}
+                        className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500/50"
+                      >
+                        <option value="" disabled>Select column</option>
+                        {metadataColumns.map(col => (
+                          <option key={`sample-${col}`} value={col}>{col}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={sampleIdColumn}
+                        onChange={event => setSampleIdColumn(event.target.value)}
+                        placeholder="e.g. sample_id"
+                        className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+                      />
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-slate-300">Patient ID column</p>
+                    {metadataColumns.length > 0 ? (
+                      <select
+                        value={patientIdColumn}
+                        onChange={event => setPatientIdColumn(event.target.value)}
+                        className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500/50"
+                      >
+                        <option value="" disabled>Select column</option>
+                        {metadataColumns.map(col => (
+                          <option key={`patient-${col}`} value={col}>{col}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={patientIdColumn}
+                        onChange={event => setPatientIdColumn(event.target.value)}
+                        placeholder="e.g. subject_id"
+                        className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {sampleIdColumn && patientIdColumn && sampleIdColumn === patientIdColumn && (
+                  <div className="text-xs text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded-xl p-3">
+                    Sample ID and Patient ID must be different columns.
+                  </div>
+                )}
+              </CardBody>
+            </Card>
+            <div className="flex items-center justify-between">
+              <Button variant="ghost" size="sm" onClick={() => setCurrentStep(0)}>← Back</Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setCurrentStep(2)}
+                icon={<ChevronRight size={14} />}
+                disabled={!canProceed}
+              >
+                Proceed to Study Type
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Step 2: Study Type */}
+        {currentStep === 2 && (
           <div className="space-y-5">
             <Card>
               <CardHeader>
@@ -333,17 +640,27 @@ export function DataIngestion() {
               </CardBody>
             </Card>
             <div className="flex items-center justify-between">
-              <Button variant="ghost" size="sm" onClick={() => setCurrentStep(0)}>← Back</Button>
-              <Button variant="primary" size="sm" onClick={() => setCurrentStep(2)} icon={<ChevronRight size={14} />}>
+              <Button variant="ghost" size="sm" onClick={() => setCurrentStep(1)}>← Back</Button>
+              <Button variant="primary" size="sm" onClick={() => setCurrentStep(3)} icon={<ChevronRight size={14} />}>
                 Validate Dataset
               </Button>
             </div>
           </div>
         )}
 
-        {/* Step 2: Validate */}
-        {currentStep === 2 && (
+        {/* Step 3: Validate */}
+        {currentStep === 3 && (
           <div className="space-y-5">
+            {uploadError && (
+              <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+                {uploadError}
+              </div>
+            )}
+            {savedToDatabase && ingestionId !== null && (
+              <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-emerald-200">
+                Dataset saved (ID: {ingestionId}).
+              </div>
+            )}
             <Card className="border-emerald-500/20">
               <CardHeader>
                 <div className="flex items-center gap-2">
@@ -355,6 +672,8 @@ export function DataIngestion() {
               <CardBody>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {[
+                    { label: 'Sample ID column', detail: sampleIdColumn || 'Not set', ok: Boolean(sampleIdColumn) },
+                    { label: 'Patient ID column', detail: patientIdColumn || 'Not set', ok: Boolean(patientIdColumn) },
                     { label: 'Sample ID match', detail: '312 / 312 samples matched across files', ok: true },
                     { label: 'No duplicate samples', detail: 'All sample IDs are unique', ok: true },
                     { label: 'Missing values', detail: '4.2% missing in BMI column (acceptable)', ok: true },
@@ -391,13 +710,15 @@ export function DataIngestion() {
             </div>
 
             <div className="flex items-center justify-between">
-              <Button variant="ghost" size="sm" onClick={() => setCurrentStep(1)}>← Back</Button>
+              <Button variant="ghost" size="sm" onClick={() => setCurrentStep(2)}>← Back</Button>
               <div className="flex items-center gap-3">
                 <Button
                   variant={savedToDatabase ? 'primary' : 'secondary'}
                   size="sm"
                   icon={<CloudUpload size={14} />}
-                  onClick={() => setSavedToDatabase(true)}
+                  loading={uploading}
+                  disabled={savedToDatabase || uploading || !mappingReady}
+                  onClick={handleUpload}
                 >
                   {savedToDatabase ? 'Saved to Database' : 'Save Dataset'}
                 </Button>
