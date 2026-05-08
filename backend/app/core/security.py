@@ -9,7 +9,15 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 
-AUTH_SECRET_KEY = os.getenv("AUTH_SECRET_KEY", "dev-only-change-this-secret")
+def _normalize_hmac_secret(secret: str) -> str:
+    if len(secret.encode("utf-8")) >= 32:
+        return secret
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+AUTH_SECRET_KEY = _normalize_hmac_secret(
+    os.getenv("AUTH_SECRET_KEY", "dev-only-change-this-secret")
+)
 AUTH_ALGORITHM = "HS256"
 AUTH_ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
 PBKDF2_ITERATIONS = 200_000
