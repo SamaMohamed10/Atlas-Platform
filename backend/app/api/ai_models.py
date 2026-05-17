@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from app.repositories.ai_models import AIModelRepository
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
@@ -73,3 +74,22 @@ async def get_model(
         model_type=model.model_type,
         adjustable_parameters=model.adjustable_parameters,
     )
+
+
+@router.delete(
+    "/{model_name}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a trained AI model by name",
+)
+async def delete_model(
+    model_name: str,
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    model = await get_model_by_name(model_name, session)
+    if model is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Model '{model_name}' not found.",
+        )
+    repo = AIModelRepository(session)
+    await repo.delete(model)
