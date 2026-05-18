@@ -8,18 +8,20 @@ from app.domain.ai_model import (
     ModelListResponse,
     TrainModelRequest,
     TrainModelResponse,
+    TrainUnsupervisedModelRequest,
 )
 from app.services.ai_inference import (
     get_model_by_name,
     list_all_models,
     train_supervised_model,
+    train_unsupervised_model,
 )
 
 router = APIRouter(prefix="/ai-models", tags=["ai-models"])
 
 
 @router.post(
-    "/train",
+    "/train-supervised",
     response_model=TrainModelResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Train a supervised ML model on a microbiome dataset",
@@ -36,6 +38,31 @@ async def train_model(
 ) -> TrainModelResponse:
     try:
         return await train_supervised_model(request, session)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+
+
+@router.post(
+    "/train-unsupervised",
+    response_model=TrainModelResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Train an unsupervised ML model on a microbiome dataset",
+    description=(
+        "Accepts a CSV file path and a model type "
+        "(kmeans | dbscan | hierarchical | pca | umap | autoencoder), "
+        "fits the model synchronously, persists it to the database, "
+        "and returns algorithm-specific quality metrics. "
+        "No target column is required."
+    ),
+)
+async def train_unsupervised(
+    request: TrainUnsupervisedModelRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> TrainModelResponse:
+    try:
+        return await train_unsupervised_model(request, session)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)

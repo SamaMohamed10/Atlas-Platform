@@ -2,13 +2,14 @@
 ai_inference.py
 ~~~~~~~~~~~~~~~
 Service layer that:
-  1. Accepts a training request
+  1. Accepts a training request (supervised or unsupervised)
   2. Builds a unique model name
   3. Persists an AIModel record (status = queued → running → completed/failed)
-  4. Runs the appropriate supervised-learning trainer
+  4. Runs the appropriate trainer
   5. Saves metrics back to the DB row
   6. Returns a response domain object
 """
+
 from __future__ import annotations
 
 import logging
@@ -17,11 +18,20 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.ai_model import ModelInfo, ModelListResponse, TrainModelRequest, TrainModelResponse, TrainingStatus
+from app.domain.ai_model import (
+    ModelInfo,
+    ModelListResponse,
+    TrainModelRequest,
+    TrainModelResponse,
+    TrainUnsupervisedModelRequest,
+    TrainingStatus,
+    is_unsupervised,
+)
 from app.domain.pipeline import PipelineTriggerResponse
 from app.models.ai_model import AIModel
 from app.repositories.ai_models import AIModelRepository
 from app.services.supervised_models import run_supervised_training
+from app.services.unsupervised_models import run_unsupervised_training
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +39,7 @@ logger = logging.getLogger(__name__)
 # ──────────────────────────────────────────────────────────────────────────────
 # Original pipeline trigger (kept for backward compatibility)
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 async def trigger_cross_sectional_pipeline(file_path: str) -> PipelineTriggerResponse:
     return PipelineTriggerResponse(
@@ -39,12 +50,68 @@ async def trigger_cross_sectional_pipeline(file_path: str) -> PipelineTriggerRes
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# AI Model training
+# Shared helpers
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 def _build_model_name(model_type: str) -> str:
     ts = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%S")
     return f"{model_type}_{ts}"
+
+
+async def _persist_and_run(
+    repo: AIModelRepository,
+    model_name: str,
+    model_type: str,
+    file_path: str,
+    target_column: str | None,
+    parameters: dict[str, Any] | None,
+    run_fn,  # callable(model_type, file_path, ...) -> TrainingResult
+    run_kwargs: dict[str, Any],
+) -> TrainModelResponse:
+    """Shared lifecycle: persist → mark running → train → persist metrics."""
+    db_model = AIModel(
+        model_name=model_name,
+        model_type=model_type,
+        adjustable_parameters=parameters,
+        dataset_path=file_path,
+        target_column=target_column,
+        training_status=TrainingStatus.QUEUED.value,
+    )
+    await repo.add(db_model)
+    logger.info("Registered model '%s' in DB (queued)", model_name)
+
+    await repo.mark_running(db_model)
+
+    try:
+        result = run_fn(**run_kwargs)
+    except Exception as exc:
+        await repo.mark_failed(db_model, reason=str(exc))
+        logger.exception("Training failed for '%s': %s", model_name, exc)
+        raise ValueError(f"Model training failed: {exc}") from exc
+
+    await repo.mark_completed(
+        db_model, metrics=result.metrics, accuracy=result.accuracy
+    )
+    logger.info(
+        "Model '%s' training complete | accuracy=%.4f", model_name, result.accuracy
+    )
+
+    return TrainModelResponse(
+        status=TrainingStatus.COMPLETED,
+        message=(
+            f"{model_type} model trained successfully. "
+            f"Accuracy: {result.accuracy:.4f}"
+        ),
+        model_type=model_type,
+        file_path=file_path,
+        model_name=model_name,
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Supervised training
+# ──────────────────────────────────────────────────────────────────────────────
 
 
 async def train_supervised_model(
@@ -52,56 +119,63 @@ async def train_supervised_model(
     session: AsyncSession,
 ) -> TrainModelResponse:
     repo = AIModelRepository(session)
-
     model_name = _build_model_name(request.model_type.value)
 
-    # ── 1. Persist initial record (status = queued) ──────────────────────────
-    db_model = AIModel(
+    return await _persist_and_run(
+        repo=repo,
         model_name=model_name,
         model_type=request.model_type.value,
-        adjustable_parameters=request.parameters,
-        dataset_path=request.file_path,
+        file_path=request.file_path,
         target_column=request.target_column,
-        training_status=TrainingStatus.QUEUED.value,
-    )
-    await repo.add(db_model)
-    logger.info("Registered model '%s' in DB (queued)", model_name)
-
-    # ── 2. Mark as running ───────────────────────────────────────────────────
-    await repo.mark_running(db_model)
-
-    # ── 3. Train ─────────────────────────────────────────────────────────────
-    try:
-        result = run_supervised_training(
+        parameters=request.parameters,
+        run_fn=run_supervised_training,
+        run_kwargs=dict(
             model_type=request.model_type.value,
             file_path=request.file_path,
             target_column=request.target_column,
             params=request.parameters,
-        )
-    except Exception as exc:
-        await repo.mark_failed(db_model, reason=str(exc))
-        logger.exception("Training failed for '%s': %s", model_name, exc)
-        raise ValueError(f"Model training failed: {exc}") from exc
-
-    # ── 4. Persist metrics ───────────────────────────────────────────────────
-    await repo.mark_completed(db_model, metrics=result.metrics, accuracy=result.accuracy)
-    logger.info("Model '%s' training complete | accuracy=%.4f", model_name, result.accuracy)
-
-    return TrainModelResponse(
-        status=TrainingStatus.COMPLETED,
-        message=(
-            f"{request.model_type.value} model trained successfully. "
-            f"Accuracy: {result.accuracy:.4f}"
         ),
-        model_type=request.model_type,
-        file_path=request.file_path,
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Unsupervised training
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+async def train_unsupervised_model(
+    request: TrainUnsupervisedModelRequest,
+    session: AsyncSession,
+) -> TrainModelResponse:
+    if not is_unsupervised(request.model_type):
+        raise ValueError(
+            f"'{request.model_type.value}' is not an unsupervised model type. "
+            "Use POST /ai-models/train for supervised models."
+        )
+
+    repo = AIModelRepository(session)
+    model_name = _build_model_name(request.model_type.value)
+
+    return await _persist_and_run(
+        repo=repo,
         model_name=model_name,
+        model_type=request.model_type.value,
+        file_path=request.file_path,
+        target_column=None,
+        parameters=request.parameters,
+        run_fn=run_unsupervised_training,
+        run_kwargs=dict(
+            model_type=request.model_type.value,
+            file_path=request.file_path,
+            params=request.parameters,
+        ),
     )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
 # List helpers
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 async def list_all_models(session: AsyncSession) -> ModelListResponse:
     repo = AIModelRepository(session)

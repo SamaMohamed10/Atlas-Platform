@@ -5,16 +5,40 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-
 # ──────────────────────────────────────────────
 # Enums
 # ──────────────────────────────────────────────
 
+
 class ModelType(str, Enum):
+    # Supervised
     LOGISTIC_REGRESSION = "logistic_regression"
     RANDOM_FOREST = "random_forest"
     SVM = "svm"
     NEURAL_NETWORK = "neural_network"
+    # Unsupervised
+    KMEANS = "kmeans"
+    DBSCAN = "dbscan"
+    HIERARCHICAL = "hierarchical"
+    PCA = "pca"
+    UMAP = "umap"
+    AUTOENCODER = "autoencoder"
+
+
+_UNSUPERVISED_TYPES: frozenset[str] = frozenset(
+    {
+        ModelType.KMEANS,
+        ModelType.DBSCAN,
+        ModelType.HIERARCHICAL,
+        ModelType.PCA,
+        ModelType.UMAP,
+        ModelType.AUTOENCODER,
+    }
+)
+
+
+def is_unsupervised(model_type: ModelType | str) -> bool:
+    return str(model_type) in _UNSUPERVISED_TYPES or model_type in _UNSUPERVISED_TYPES
 
 
 class TrainingStatus(str, Enum):
@@ -28,10 +52,28 @@ class TrainingStatus(str, Enum):
 # Request / Response schemas
 # ──────────────────────────────────────────────
 
+
 class TrainModelRequest(BaseModel):
-    file_path: str = Field(..., min_length=1, description="Path to a preprocessed microbiome dataset (CSV)")
+    file_path: str = Field(
+        ..., min_length=1, description="Path to a preprocessed microbiome dataset (CSV)"
+    )
     model_type: ModelType = Field(..., description="Type of supervised model to train")
-    target_column: str = Field(..., min_length=1, description="Name of the target/label column in the dataset")
+    target_column: str = Field(
+        ..., min_length=1, description="Name of the target/label column in the dataset"
+    )
+    parameters: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional hyperparameters that override model defaults",
+    )
+
+
+class TrainUnsupervisedModelRequest(BaseModel):
+    file_path: str = Field(
+        ..., min_length=1, description="Path to a preprocessed microbiome dataset (CSV)"
+    )
+    model_type: ModelType = Field(
+        ..., description="Type of unsupervised model to train"
+    )
     parameters: dict[str, Any] | None = Field(
         default=None,
         description="Optional hyperparameters that override model defaults",
