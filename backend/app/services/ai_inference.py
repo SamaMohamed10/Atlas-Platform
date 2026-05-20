@@ -2,7 +2,7 @@
 ai_inference.py
 ~~~~~~~~~~~~~~~
 Service layer that:
-  1. Accepts a training request (supervised or unsupervised)
+  1. Accepts a training request (supervised, unsupervised, or self-supervised)
   2. Builds a unique model name
   3. Persists an AIModel record (status = queued → running → completed/failed)
   4. Runs the appropriate trainer
@@ -23,13 +23,16 @@ from app.domain.ai_model import (
     ModelListResponse,
     TrainModelRequest,
     TrainModelResponse,
+    TrainSelfSupervisedModelRequest,
     TrainUnsupervisedModelRequest,
     TrainingStatus,
+    is_self_supervised,
     is_unsupervised,
 )
 from app.domain.pipeline import PipelineTriggerResponse
 from app.models.ai_model import AIModel
 from app.repositories.ai_models import AIModelRepository
+from app.services.self_supervised_models import run_self_supervised_training
 from app.services.supervised_models import run_supervised_training
 from app.services.unsupervised_models import run_unsupervised_training
 
@@ -50,7 +53,7 @@ async def trigger_cross_sectional_pipeline(file_path: str) -> PipelineTriggerRes
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Shared helpers
+# Shared lifecycle helper
 # ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -66,7 +69,7 @@ async def _persist_and_run(
     file_path: str,
     target_column: str | None,
     parameters: dict[str, Any] | None,
-    run_fn,  # callable(model_type, file_path, ...) -> TrainingResult
+    run_fn,
     run_kwargs: dict[str, Any],
 ) -> TrainModelResponse:
     """Shared lifecycle: persist → mark running → train → persist metrics."""
@@ -110,7 +113,7 @@ async def _persist_and_run(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Supervised training
+# Supervised
 # ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -139,7 +142,7 @@ async def train_supervised_model(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Unsupervised training
+# Unsupervised
 # ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -150,7 +153,8 @@ async def train_unsupervised_model(
     if not is_unsupervised(request.model_type):
         raise ValueError(
             f"'{request.model_type.value}' is not an unsupervised model type. "
-            "Use POST /ai-models/train for supervised models."
+            "Use POST /ai-models/train-supervised for supervised models or "
+            "POST /ai-models/train-self-supervised for self-supervised models."
         )
 
     repo = AIModelRepository(session)
@@ -164,6 +168,40 @@ async def train_unsupervised_model(
         target_column=None,
         parameters=request.parameters,
         run_fn=run_unsupervised_training,
+        run_kwargs=dict(
+            model_type=request.model_type.value,
+            file_path=request.file_path,
+            params=request.parameters,
+        ),
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Self-supervised
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+async def train_self_supervised_model(
+    request: TrainSelfSupervisedModelRequest,
+    session: AsyncSession,
+) -> TrainModelResponse:
+    if not is_self_supervised(request.model_type):
+        raise ValueError(
+            f"'{request.model_type.value}' is not a self-supervised model type. "
+            "Supported: simclr, byol, mae, ts2vec, cpc."
+        )
+
+    repo = AIModelRepository(session)
+    model_name = _build_model_name(request.model_type.value)
+
+    return await _persist_and_run(
+        repo=repo,
+        model_name=model_name,
+        model_type=request.model_type.value,
+        file_path=request.file_path,
+        target_column=None,
+        parameters=request.parameters,
+        run_fn=run_self_supervised_training,
         run_kwargs=dict(
             model_type=request.model_type.value,
             file_path=request.file_path,

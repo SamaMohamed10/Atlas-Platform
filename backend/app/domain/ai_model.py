@@ -23,7 +23,22 @@ class ModelType(str, Enum):
     PCA = "pca"
     UMAP = "umap"
     AUTOENCODER = "autoencoder"
+    # Self-supervised
+    SIMCLR = "simclr"
+    BYOL = "byol"
+    MAE = "mae"
+    TS2VEC = "ts2vec"
+    CPC = "cpc"
 
+
+_SUPERVISED_TYPES: frozenset[str] = frozenset(
+    {
+        ModelType.LOGISTIC_REGRESSION,
+        ModelType.RANDOM_FOREST,
+        ModelType.SVM,
+        ModelType.NEURAL_NETWORK,
+    }
+)
 
 _UNSUPERVISED_TYPES: frozenset[str] = frozenset(
     {
@@ -36,9 +51,30 @@ _UNSUPERVISED_TYPES: frozenset[str] = frozenset(
     }
 )
 
+_SELF_SUPERVISED_TYPES: frozenset[str] = frozenset(
+    {
+        ModelType.SIMCLR,
+        ModelType.BYOL,
+        ModelType.MAE,
+        ModelType.TS2VEC,
+        ModelType.CPC,
+    }
+)
+
+
+def is_supervised(model_type: ModelType | str) -> bool:
+    return str(model_type) in _SUPERVISED_TYPES or model_type in _SUPERVISED_TYPES
+
 
 def is_unsupervised(model_type: ModelType | str) -> bool:
     return str(model_type) in _UNSUPERVISED_TYPES or model_type in _UNSUPERVISED_TYPES
+
+
+def is_self_supervised(model_type: ModelType | str) -> bool:
+    return (
+        str(model_type) in _SELF_SUPERVISED_TYPES
+        or model_type in _SELF_SUPERVISED_TYPES
+    )
 
 
 class TrainingStatus(str, Enum):
@@ -77,6 +113,27 @@ class TrainUnsupervisedModelRequest(BaseModel):
     parameters: dict[str, Any] | None = Field(
         default=None,
         description="Optional hyperparameters that override model defaults",
+    )
+
+
+class TrainSelfSupervisedModelRequest(BaseModel):
+    file_path: str = Field(
+        ..., min_length=1, description="Path to a preprocessed microbiome dataset (CSV)"
+    )
+    model_type: ModelType = Field(
+        ...,
+        description=(
+            "Type of self-supervised model to train "
+            "(simclr | byol | mae | ts2vec | cpc)"
+        ),
+    )
+    parameters: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Optional hyperparameters. "
+            "Pass 'label_column' to enable a linear probe evaluation. "
+            "TS2Vec and CPC also accept 'time_column' and 'subject_column'."
+        ),
     )
 
 

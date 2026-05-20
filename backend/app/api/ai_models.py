@@ -8,11 +8,13 @@ from app.domain.ai_model import (
     ModelListResponse,
     TrainModelRequest,
     TrainModelResponse,
+    TrainSelfSupervisedModelRequest,
     TrainUnsupervisedModelRequest,
 )
 from app.services.ai_inference import (
     get_model_by_name,
     list_all_models,
+    train_self_supervised_model,
     train_supervised_model,
     train_unsupervised_model,
 )
@@ -32,7 +34,7 @@ router = APIRouter(prefix="/ai-models", tags=["ai-models"])
         "and returns evaluation metrics."
     ),
 )
-async def train_model(
+async def train_supervised(
     request: TrainModelRequest,
     session: AsyncSession = Depends(get_db_session),
 ) -> TrainModelResponse:
@@ -63,6 +65,33 @@ async def train_unsupervised(
 ) -> TrainModelResponse:
     try:
         return await train_unsupervised_model(request, session)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+
+
+@router.post(
+    "/train-self-supervised",
+    response_model=TrainModelResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Train a self-supervised representation learning model on a microbiome dataset",
+    description=(
+        "Accepts a CSV file path and a model type "
+        "(simclr | byol | mae | ts2vec | cpc), "
+        "learns representations without labels, persists results to the database, "
+        "and returns model-specific quality metrics. "
+        "Pass 'label_column' in parameters to enable a linear probe evaluation. "
+        "TS2Vec and CPC also accept 'time_column' and 'subject_column' for "
+        "longitudinal microbiome datasets."
+    ),
+)
+async def train_self_supervised(
+    request: TrainSelfSupervisedModelRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> TrainModelResponse:
+    try:
+        return await train_self_supervised_model(request, session)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
