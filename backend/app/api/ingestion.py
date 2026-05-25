@@ -1,18 +1,60 @@
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+"""
+api/ingestion.py
+~~~~~~~~~~~~~~~~
+Handles dataset uploads and listing.
+
+Accepted abundance file formats: .csv  .tsv  .txt (treated as TSV)  .xlsx
+Metadata formats:                 .csv  .tsv  .xlsx
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import logging
+import os
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_scientist
 from app.core.database import get_db_session
-from app.domain.ingestion import DatasetListResponse, IngestionResponse
+from app.domain.ingestion import (
+    DatasetItem,
+    DatasetListResponse,
+    IngestedFileInfo,
+    IngestionResponse,
+)
 from app.models.data import Data
 from app.models.scientist import Scientist
-from app.services.ingestion import IngestionError, ingest_data_files, list_datasets
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/ingestion", tags=["ingestion"])
 
+_ALLOWED_ABUNDANCE_EXTS = {".csv", ".tsv", ".txt", ".xlsx"}
+_ALLOWED_METADATA_EXTS = {".csv", ".tsv", ".xlsx"}
 
-@router.post("/upload", response_model=IngestionResponse, status_code=status.HTTP_201_CREATED)
+
+# ── Upload ────────────────────────────────────────────────────────────────────
+
+
+@router.post(
+    "/upload",
+    response_model=IngestionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
 async def upload_dataset(
     data_file: UploadFile = File(...),
     metadata_file: UploadFile | None = File(None),
@@ -22,18 +64,82 @@ async def upload_dataset(
     current_scientist: Scientist = Depends(get_current_scientist),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> IngestionResponse:
-    try:
-        return await ingest_data_files(
-            db_session,
-            current_scientist.id,
-            data_file,
-            metadata_file,
-            sample_id_header,
-            patient_id_header,
-            is_time_series,
+    # Validate abundance file extension
+    data_ext = _ext(data_file.filename or "")
+    if data_ext not in _ALLOWED_ABUNDANCE_EXTS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Abundance file must be one of {sorted(_ALLOWED_ABUNDANCE_EXTS)}. Got '{data_ext}'.",
         )
-    except IngestionError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    # Read blobs
+    data_bytes = await data_file.read()
+    data_info = _file_info(data_file.filename or "data", data_bytes)
+
+    metadata_bytes: bytes | None = None
+    metadata_info: IngestedFileInfo | None = None
+    if metadata_file and metadata_file.filename:
+        meta_ext = _ext(metadata_file.filename)
+        if meta_ext not in _ALLOWED_METADATA_EXTS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Metadata file must be one of {sorted(_ALLOWED_METADATA_EXTS)}. Got '{meta_ext}'.",
+            )
+        metadata_bytes = await metadata_file.read()
+        metadata_info = _file_info(metadata_file.filename, metadata_bytes)
+
+    # Count rows / columns
+    data_rows, data_cols = _count_shape(data_bytes, data_file.filename or "")
+    data_info = IngestedFileInfo(
+        **{**data_info.model_dump(), "row_count": data_rows, "column_count": data_cols}
+    )
+
+    if metadata_bytes and metadata_file and metadata_file.filename:
+        meta_rows, meta_cols = _count_shape(metadata_bytes, metadata_file.filename)
+        if metadata_info:
+            metadata_info = IngestedFileInfo(
+                **{
+                    **metadata_info.model_dump(),
+                    "row_count": meta_rows,
+                    "column_count": meta_cols,
+                }
+            )
+
+    # Persist to DB
+    record = Data(
+        scientist_id=current_scientist.id,
+        data_file_blob=data_bytes,
+        metadata_file_blob=metadata_bytes,
+        data_file_path=data_file.filename,
+        metadata_file_path=metadata_file.filename if metadata_file else None,
+        data_storage_provider="database",
+        metadata_storage_provider="database" if metadata_bytes else None,
+        data_integrity_hash=data_info.integrity_hash,
+        metadata_integrity_hash=metadata_info.integrity_hash if metadata_info else None,
+        data_content_hash=data_info.content_hash,
+        metadata_content_hash=metadata_info.content_hash if metadata_info else None,
+        data_file_size_bytes=len(data_bytes),
+        metadata_file_size_bytes=len(metadata_bytes) if metadata_bytes else None,
+        data_row_count=data_rows,
+        data_column_count=data_cols,
+        metadata_row_count=metadata_info.row_count if metadata_info else None,
+        metadata_column_count=metadata_info.column_count if metadata_info else None,
+        sample_id_header=sample_id_header or "SampleID",
+        patient_id_header=patient_id_header or "SubjectID",
+        is_time_series=is_time_series,
+    )
+    db_session.add(record)
+    await db_session.commit()
+    await db_session.refresh(record)
+
+    return IngestionResponse(
+        data_id=record.id,
+        data_file=data_info,
+        metadata_file=metadata_info,
+    )
+
+
+# ── List datasets ─────────────────────────────────────────────────────────────
 
 
 @router.get("/datasets", response_model=DatasetListResponse)
@@ -41,7 +147,31 @@ async def get_datasets(
     current_scientist: Scientist = Depends(get_current_scientist),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> DatasetListResponse:
-    return await list_datasets(db_session, current_scientist.id)
+    stmt = (
+        select(Data)
+        .where(Data.scientist_id == current_scientist.id)
+        .order_by(Data.id.desc())
+    )
+    result = await db_session.execute(stmt)
+    records = result.scalars().all()
+
+    return DatasetListResponse(
+        datasets=[
+            DatasetItem(
+                data_id=r.id,
+                file_name=r.data_file_path,
+                row_count=r.data_row_count,
+                column_count=r.data_column_count,
+                is_time_series=r.is_time_series,
+                sample_id_header=r.sample_id_header,
+                patient_id_header=r.patient_id_header,
+            )
+            for r in records
+        ]
+    )
+
+
+# ── Download raw file ─────────────────────────────────────────────────────────
 
 
 @router.get("/{data_id}/file")
@@ -58,29 +188,76 @@ async def download_ingested_file(
     result = await db_session.execute(stmt)
     record = result.scalar_one_or_none()
     if record is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Data record not found")
+        raise HTTPException(status_code=404, detail="Data record not found")
 
-    file_bytes, file_name = _select_file(record, kind)
+    file_bytes = (
+        record.metadata_file_blob if kind == "metadata" else record.data_file_blob
+    )
+    file_name = (
+        record.metadata_file_path if kind == "metadata" else record.data_file_path
+    )
+
     if not file_bytes:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
+        raise HTTPException(status_code=404, detail="File not found")
 
     file_name = file_name or f"{kind}_{data_id}"
-    media_type = _guess_media_type(file_name)
-    headers = {"Content-Disposition": f'attachment; filename="{file_name}"'}
-    return Response(content=file_bytes, media_type=media_type, headers=headers)
+    return Response(
+        content=file_bytes,
+        media_type=_guess_media_type(file_name),
+        headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
+    )
 
 
-def _select_file(record: Data, kind: str) -> tuple[bytes | None, str | None]:
-    if kind == "metadata":
-        return record.metadata_file_blob, record.metadata_file_path
-    return record.data_file_blob, record.data_file_path
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+
+def _ext(filename: str) -> str:
+    _, ext = os.path.splitext(filename.lower())
+    return ext
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _file_info(filename: str, data: bytes) -> IngestedFileInfo:
+    h = _sha256(data)
+    return IngestedFileInfo(
+        file_name=filename,
+        storage_key=filename,
+        storage_provider="database",
+        size_bytes=len(data),
+        content_hash=h,
+        integrity_hash=h,
+        row_count=None,
+        column_count=None,
+        encryption=None,
+    )
+
+
+def _count_shape(data: bytes, filename: str) -> tuple[int | None, int | None]:
+    try:
+        import pandas as pd
+
+        ext = _ext(filename)
+        if ext == ".xlsx":
+            df = pd.read_excel(io.BytesIO(data), nrows=10_000)
+        elif ext in (".tsv", ".txt"):
+            df = pd.read_csv(io.BytesIO(data), sep="\t", nrows=10_000)
+        else:
+            df = pd.read_csv(io.BytesIO(data), nrows=10_000)
+
+        return len(df), len(df.columns)
+    except Exception as exc:
+        logger.warning("Could not count shape for %s: %s", filename, exc)
+        return None, None
 
 
 def _guess_media_type(file_name: str) -> str:
     lowered = file_name.lower()
     if lowered.endswith(".csv"):
         return "text/csv"
-    if lowered.endswith(".tsv"):
+    if lowered.endswith((".tsv", ".txt")):
         return "text/tab-separated-values"
     if lowered.endswith(".xlsx"):
         return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

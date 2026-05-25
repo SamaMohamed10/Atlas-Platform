@@ -16,15 +16,16 @@ function AppShell() {
       <Sidebar />
       <div className="ml-64 min-h-screen">
         <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/ingest" element={<DataIngestion />} />
-          <Route path="/pipeline" element={<Pipeline />} />
-          <Route path="/models" element={<Navigate to="/pipeline" replace />} />
-          <Route path="/evaluation" element={<Evaluation />} />
+          <Route path="/"            element={<Dashboard />} />
+          <Route path="/ingest"      element={<DataIngestion />} />
+          <Route path="/pipeline"    element={<Pipeline />} />
+          {/* /models now goes to Pipeline — model selection is embedded there */}
+          <Route path="/models"      element={<Navigate to="/pipeline" replace />} />
+          <Route path="/evaluation"  element={<Evaluation />} />
           <Route path="/experiments" element={<Experiments />} />
-          <Route path="/settings" element={<Settings />} />
-          <Route path="/docs" element={<Navigate to="/settings" replace />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="/settings"    element={<Settings />} />
+          <Route path="/docs"        element={<Navigate to="/settings" replace />} />
+          <Route path="*"            element={<Navigate to="/" replace />} />
         </Routes>
       </div>
     </div>
@@ -49,7 +50,7 @@ export default function App() {
       <Routes>
         <Route path="/signin" element={<PublicOnlyRoute><SignIn /></PublicOnlyRoute>} />
         <Route path="/signup" element={<PublicOnlyRoute><SignUp /></PublicOnlyRoute>} />
-        <Route path="/*" element={<ProtectedRoute><AppShell /></ProtectedRoute>} />
+        <Route path="/*"      element={<ProtectedRoute><AppShell /></ProtectedRoute>} />
       </Routes>
     </BrowserRouter>
   );

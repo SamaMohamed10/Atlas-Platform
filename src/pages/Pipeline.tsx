@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { PageLayout } from '../components/layout/PageLayout';
 import { Card } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
@@ -6,222 +7,210 @@ import { Button } from '../components/ui/Button';
 import { Toggle } from '../components/ui/Toggle';
 import { Slider } from '../components/ui/Slider';
 import {
-  Sliders, ChevronDown, ChevronUp, Play, Info,
+  Sliders, ChevronDown, ChevronUp, Play, Save,
   TreePine, Layers, Zap, GitBranch, SlidersHorizontal, FlaskConical,
-  ArrowUp, ArrowDown, Save, Database, BrainCircuit
+  ArrowUp, ArrowDown, BrainCircuit, Database, AlertCircle, CheckCircle,
+  History,
 } from 'lucide-react';
 import { cn } from '../utils/cn';
+import { getState, submitExperiment, useAppStore, loadExperiments } from '../store/appStore';
+import { fetchDatasets } from '../services/api';
+import type { DatasetItem } from '../services/api';
+import { useEffect } from 'react';
+
+// ─── Pipeline steps ───────────────────────────────────────────────────────────
 
 type StepId = 'clr_ilr' | 'zero_inflation' | 'batch_correction' | 'rarefaction' | 'prevalence' | 'phylogenetic_ilr';
 
 type PipelineStepConfig = {
   id: StepId;
   label: string;
-  shortLabel: string;
   icon: typeof Sliders;
   color: 'cyan' | 'blue' | 'violet' | 'emerald' | 'amber' | 'rose';
   description: string;
   detail: string;
-  reference?: string;
-  referenceUrl?: string;
 };
 
 const pipelineSteps: PipelineStepConfig[] = [
-  {
-    id: 'clr_ilr',
-    label: 'CLR / ILR Transformation',
-    shortLabel: 'CLR/ILR',
-    icon: Zap,
-    color: 'cyan',
-    description: 'Converts relative abundance values into mathematically valid coordinates for modelling.',
-    detail: 'The Centered Log-Ratio (CLR) and Isometric Log-Ratio (ILR) transformations address the compositional nature of microbiome data by removing the constraint that relative abundances sum to 1.',
-    reference: 'Aitchison, 1986',
-    referenceUrl: 'https://doi.org/10.1007/978-94-009-4109-0',
-  },
-  {
-    id: 'zero_inflation',
-    label: 'Zero-Inflation Denoising',
-    shortLabel: 'mbDenoise',
-    icon: Layers,
-    color: 'blue',
-    description: 'Separates genuine bacterial absence from missed detections due to low sequencing depth.',
-    detail: 'mbDenoise applies a probabilistic two-component model to distinguish structural zeros (true biological absence) from sampling zeros (missed due to insufficient depth).',
-    reference: 'Zhang et al., 2021',
-    referenceUrl: 'https://doi.org/10.1186/s13059-021-02442-3',
-  },
-  {
-    id: 'batch_correction',
-    label: 'Batch Correction (ConQuR)',
-    shortLabel: 'ConQuR',
-    icon: GitBranch,
-    color: 'violet',
-    description: 'Removes lab-handling artefacts from multi-run datasets while preserving genuine biological differences.',
-    detail: 'ConQuR uses a conditional quantile regression framework to remove technical batch effects without distorting biological signal, making it especially suitable for microbiome count data.',
-    reference: 'Jiang et al., 2022',
-    referenceUrl: 'https://doi.org/10.1093/biostatistics/kxac006',
-  },
-  {
-    id: 'rarefaction',
-    label: 'Rarefaction Depth Filter',
-    shortLabel: 'Rarefaction',
-    icon: SlidersHorizontal,
-    color: 'emerald',
-    description: 'Standardises sequencing effort across samples. Set minimum read count threshold.',
-    detail: 'Samples with fewer reads than the threshold are removed. Remaining samples are optionally subsampled to the same depth to remove sampling effort bias.',
-    reference: 'McMurdie & Holmes, 2014',
-    referenceUrl: 'https://doi.org/10.1371/journal.pcbi.1003531',
-  },
-  {
-    id: 'prevalence',
-    label: 'Prevalence Filter',
-    shortLabel: 'Prevalence',
-    icon: FlaskConical,
-    color: 'amber',
-    description: 'Removes taxa present in fewer than N% of samples to reduce noise before modelling.',
-    detail: 'Low-prevalence taxa contribute mainly noise to clustering and statistical tests. Filtering them reduces dimensionality and computational cost.',
-  },
-  {
-    id: 'phylogenetic_ilr',
-    label: 'Phylogenetic ILR Basis',
-    shortLabel: 'Phyl. ILR',
-    icon: TreePine,
-    color: 'rose',
-    description: 'Encodes evolutionary relationships between species into the feature space before training.',
-    detail: 'Uses a phylogenetic tree (e.g., from 16S sequences) to construct an ILR basis aligned with the evolutionary structure, ensuring that related taxa are treated similarly in the model.',
-    reference: 'Silverman et al., 2017',
-    referenceUrl: 'https://doi.org/10.1038/s41598-017-01960-5',
-  },
+  { id: 'clr_ilr', label: 'CLR / ILR Transformation', icon: Zap, color: 'cyan',
+    description: 'Converts relative abundances into log-ratio coordinates.',
+    detail: 'Centered Log-Ratio (CLR) addresses the compositional nature of microbiome data, removing the constant-sum constraint and enabling standard multivariate statistics.' },
+  { id: 'zero_inflation', label: 'Zero-Inflation Smoothing', icon: Layers, color: 'blue',
+    description: 'Separates genuine absence from missed detections.',
+    detail: 'Applies pseudo-count smoothing (ε = 1e-6) to distinguish structural zeros from sampling zeros before log-ratio transforms.' },
+  { id: 'batch_correction', label: 'Batch Correction', icon: GitBranch, color: 'violet',
+    description: 'Removes lab-handling artefacts while preserving biology.',
+    detail: 'Median-centering removes technical batch effects. For full ConQuR-style correction, provide a batch covariate column.' },
+  { id: 'rarefaction', label: 'Rarefaction Depth Filter', icon: SlidersHorizontal, color: 'emerald',
+    description: 'Removes low-depth samples below a read-count threshold.',
+    detail: 'Samples with fewer reads than the minimum threshold are dropped to equalise sequencing effort across samples.' },
+  { id: 'prevalence', label: 'Prevalence Filter', icon: FlaskConical, color: 'amber',
+    description: 'Drops taxa present in fewer than N% of samples.',
+    detail: 'Low-prevalence taxa contribute mainly noise. Removing them reduces dimensionality and improves model stability.' },
+  { id: 'phylogenetic_ilr', label: 'Phylogenetic ILR Basis', icon: TreePine, color: 'rose',
+    description: 'Encodes evolutionary relationships into the feature space.',
+    detail: 'Uses the phylogenetic tree topology to construct an ILR basis aligned with evolutionary structure, capturing clade-level signals.' },
 ];
 
 const colorMap = {
-  cyan: { border: 'border-cyan-500/30', bg: 'bg-cyan-500/10', text: 'text-cyan-400', badge: 'cyan' as const },
-  blue: { border: 'border-blue-500/30', bg: 'bg-blue-500/10', text: 'text-blue-400', badge: 'blue' as const },
-  violet: { border: 'border-violet-500/30', bg: 'bg-violet-500/10', text: 'text-violet-400', badge: 'violet' as const },
+  cyan:    { border: 'border-cyan-500/30',    bg: 'bg-cyan-500/10',    text: 'text-cyan-400',    badge: 'cyan'    as const },
+  blue:    { border: 'border-blue-500/30',    bg: 'bg-blue-500/10',    text: 'text-blue-400',    badge: 'blue'    as const },
+  violet:  { border: 'border-violet-500/30',  bg: 'bg-violet-500/10',  text: 'text-violet-400',  badge: 'violet'  as const },
   emerald: { border: 'border-emerald-500/30', bg: 'bg-emerald-500/10', text: 'text-emerald-400', badge: 'emerald' as const },
-  amber: { border: 'border-amber-500/30', bg: 'bg-amber-500/10', text: 'text-amber-400', badge: 'amber' as const },
-  rose: { border: 'border-rose-500/30', bg: 'bg-rose-500/10', text: 'text-rose-400', badge: 'rose' as const },
+  amber:   { border: 'border-amber-500/30',   bg: 'bg-amber-500/10',   text: 'text-amber-400',   badge: 'amber'   as const },
+  rose:    { border: 'border-rose-500/30',    bg: 'bg-rose-500/10',    text: 'text-rose-400',    badge: 'rose'    as const },
 };
 
-type ModelTypeId = 'supervised' | 'statistical' | 'unsupervised' | 'self_supervised';
+// ─── Model definitions ────────────────────────────────────────────────────────
+// label       = what user SEES in UI
+// backendKey  = what is sent to the backend API
+// description = shown in select dropdown tooltip
 
-type ParamDef = {
-  key: string;
-  label: string;
-  type: 'slider' | 'select' | 'toggle';
-  min?: number;
-  max?: number;
-  step?: number;
-  unit?: string;
-  options?: string[];
+type ModelOption = { label: string; backendKey: string; description: string };
+type ParamDef    = {
+  key: string; label: string; type: 'slider' | 'select' | 'toggle';
+  min?: number; max?: number; step?: number; unit?: string;
+  options?: ModelOption[];
   default: number | string | boolean;
 };
-
-type ModelTypeConfig = {
-  id: ModelTypeId;
-  label: string;
-  description: string;
-  models: string[];
-  color: 'cyan' | 'blue' | 'violet' | 'emerald';
+type ModelCategoryConfig = {
+  id: 'supervised' | 'statistical' | 'unsupervised' | 'self_supervised';
+  label: string; description: string; color: 'cyan' | 'blue' | 'violet' | 'emerald';
+  models: ModelOption[];
   params: ParamDef[];
 };
 
-const modelTypes: ModelTypeConfig[] = [
+const MODEL_CATEGORIES: ModelCategoryConfig[] = [
   {
-    id: 'supervised',
-    label: 'Supervised',
-    description: 'Use labelled data to predict clinical or phenotype groups.',
-    models: ['Logistic Regression', 'Random Forest', 'SVM', 'Neural Network'],
-    color: 'cyan',
+    id: 'supervised', label: 'Supervised', color: 'cyan',
+    description: 'Predict clinical/phenotype labels using labelled samples.',
+    models: [
+      { label: 'Random Forest',       backendKey: 'random_forest',       description: 'Ensemble of decision trees; robust, handles high-dim data well.' },
+      { label: 'Logistic Regression', backendKey: 'logistic_regression', description: 'Linear classifier; interpretable coefficients per taxon.' },
+      { label: 'SVM (RBF kernel)',    backendKey: 'svm',                 description: 'Maximum-margin classifier; effective in high dimensions.' },
+      { label: 'Neural Network (MLP)',backendKey: 'neural_network',      description: 'Multi-layer perceptron; captures non-linear taxon interactions.' },
+    ],
     params: [
-      { key: 'supervised_model', label: 'Model', type: 'select', options: ['Logistic Regression', 'Random Forest', 'SVM', 'Neural Network'], default: 'Random Forest' },
-      { key: 'c_regularization', label: 'Regularization (C × 10)', type: 'slider', min: 1, max: 50, step: 1, default: 10 },
-      { key: 'n_estimators', label: 'Trees (Random Forest)', type: 'slider', min: 50, max: 500, step: 50, default: 200 },
-      { key: 'class_weight', label: 'Use Class Weights', type: 'toggle', default: true },
+      { key: 'supervised_model', label: 'Algorithm', type: 'select',
+        options: [
+          { label: 'Random Forest',        backendKey: 'random_forest',       description: '' },
+          { label: 'Logistic Regression',  backendKey: 'logistic_regression', description: '' },
+          { label: 'SVM (RBF kernel)',     backendKey: 'svm',                 description: '' },
+          { label: 'Neural Network (MLP)', backendKey: 'neural_network',      description: '' },
+        ],
+        default: 'random_forest' },
+      { key: 'n_estimators',    label: 'Trees (Random Forest)', type: 'slider', min: 50,  max: 500, step: 50, default: 200 },
+      { key: 'c_regularization',label: 'Regularization C',      type: 'slider', min: 1,   max: 50,  step: 1,  default: 10 },
+      { key: 'class_weight',    label: 'Balance class weights',  type: 'toggle', default: true },
     ],
   },
   {
-    id: 'statistical',
-    label: 'Statistical',
-    description: 'Rigorous differential abundance and diversity testing.',
-    models: ['ANCOM-BC2', 'Alpha Diversity', 'Beta Diversity', 'SPIEC-EASI'],
-    color: 'violet',
+    id: 'unsupervised', label: 'Unsupervised', color: 'blue',
+    description: 'Discover sample clusters and patterns without labels.',
+    models: [
+      { label: 'K-Means',       backendKey: 'kmeans',       description: 'Partitions samples into k clusters by centroid distance.' },
+      { label: 'DBSCAN',        backendKey: 'dbscan',       description: 'Density-based clustering; finds arbitrary shapes and outliers.' },
+      { label: 'Hierarchical',  backendKey: 'hierarchical', description: 'Agglomerative clustering; produces interpretable dendrograms.' },
+      { label: 'PCA',           backendKey: 'pca',          description: 'Linear reduction; identifies major axes of microbiome variance.' },
+      { label: 'UMAP',          backendKey: 'umap',         description: 'Non-linear embedding; preserves local neighbourhood structure.' },
+      { label: 'Autoencoder',   backendKey: 'autoencoder',  description: 'Deep bottleneck; learns compressed latent representations.' },
+    ],
     params: [
-      { key: 'statistical_method', label: 'Primary Method', type: 'select', options: ['ANCOM-BC2', 'SPIEC-EASI', 'Alpha Diversity', 'Beta Diversity'], default: 'ANCOM-BC2' },
-      { key: 'alpha', label: 'Significance Level (α × 100)', type: 'slider', min: 1, max: 10, step: 1, unit: '%', default: 5 },
-      { key: 'correction', label: 'Multiple Testing Correction', type: 'select', options: ['BH (FDR)', 'Bonferroni', 'None'], default: 'BH (FDR)' },
+      { key: 'unsupervised_model', label: 'Algorithm', type: 'select',
+        options: [
+          { label: 'K-Means',      backendKey: 'kmeans',       description: '' },
+          { label: 'DBSCAN',       backendKey: 'dbscan',       description: '' },
+          { label: 'Hierarchical', backendKey: 'hierarchical', description: '' },
+          { label: 'PCA',          backendKey: 'pca',          description: '' },
+          { label: 'UMAP',         backendKey: 'umap',         description: '' },
+          { label: 'Autoencoder',  backendKey: 'autoencoder',  description: '' },
+        ],
+        default: 'kmeans' },
+      { key: 'n_clusters', label: 'Number of clusters (k)', type: 'slider', min: 2, max: 15, step: 1, default: 5 },
+      { key: 'n_components', label: 'PCA / embedding components', type: 'slider', min: 2, max: 20, step: 1, default: 10 },
     ],
   },
   {
-    id: 'unsupervised',
-    label: 'Unsupervised',
-    description: 'Cluster or embed samples without labels.',
-    models: ['SimCLR', 'LSTM'],
-    color: 'blue',
+    id: 'statistical', label: 'Statistical', color: 'violet',
+    description: 'Differential abundance and diversity significance testing.',
+    models: [
+      { label: 'ANCOM-BC2',      backendKey: 'ancom_bc2',       description: 'Differential abundance with bias correction; controls FDR.' },
+      { label: 'Alpha Diversity', backendKey: 'alpha_diversity', description: 'Per-sample Shannon entropy and richness metrics.' },
+      { label: 'Beta Diversity',  backendKey: 'beta_diversity',  description: 'Between-sample Bray-Curtis dissimilarity matrix.' },
+      { label: 'SPIEC-EASI',     backendKey: 'spiec_easi',      description: 'Sparse co-occurrence network via regularised precision matrix.' },
+    ],
     params: [
-      { key: 'unsupervised_model', label: 'Model', type: 'select', options: ['SimCLR', 'LSTM'], default: 'SimCLR' },
-      { key: 'embedding_dim', label: 'Embedding Dimension', type: 'slider', min: 16, max: 256, step: 16, default: 64 },
-      { key: 'n_clusters', label: 'Clusters (k)', type: 'slider', min: 2, max: 12, step: 1, default: 4 },
+      { key: 'statistical_method', label: 'Analysis Type', type: 'select',
+        options: [
+          { label: 'ANCOM-BC2',       backendKey: 'ancom_bc2',       description: '' },
+          { label: 'Alpha Diversity',  backendKey: 'alpha_diversity', description: '' },
+          { label: 'Beta Diversity',   backendKey: 'beta_diversity',  description: '' },
+          { label: 'SPIEC-EASI',       backendKey: 'spiec_easi',      description: '' },
+        ],
+        default: 'ancom_bc2' },
+      { key: 'alpha_level', label: 'Significance level α', type: 'slider', min: 1, max: 10, step: 1, unit: '%', default: 5 },
     ],
   },
   {
-    id: 'self_supervised',
-    label: 'Self-supervised',
-    description: 'Pretrain representations before downstream tasks.',
-    models: ['BYOL', 'MoCo v3'],
-    color: 'emerald',
+    id: 'self_supervised', label: 'Self-Supervised', color: 'emerald',
+    description: 'Learn representations from unlabelled data via contrastive learning.',
+    models: [
+      { label: 'SimCLR',  backendKey: 'simclr', description: 'Contrastive Preprocessing Stepslearning via augmentation pairs.' },
+      { label: 'BYOL',    backendKey: 'byol',   description: 'Bootstrap your own latent; no negative pairs.' },
+      { label: 'MAE',     backendKey: 'mae',    description: 'Masked autoencoder; reconstruct masked features.' },
+      { label: 'TS2Vec',  backendKey: 'ts2vec', description: 'Contrastive time-series representations.' },
+      { label: 'CPC',     backendKey: 'cpc',    description: 'Contrastive predictive coding for sequential data.' },
+    ],
     params: [
-      { key: 'ssl_model', label: 'Model', type: 'select', options: ['BYOL', 'MoCo v3'], default: 'BYOL' },
-      { key: 'temperature', label: 'Temperature (×100)', type: 'slider', min: 5, max: 50, step: 5, default: 10 },
+      { key: 'ssl_model', label: 'Architecture', type: 'select',
+        options: [
+          { label: 'SimCLR', backendKey: 'simclr', description: '' },
+          { label: 'BYOL',   backendKey: 'byol',   description: '' },
+          { label: 'MAE',    backendKey: 'mae',    description: '' },
+          { label: 'TS2Vec', backendKey: 'ts2vec', description: '' },
+          { label: 'CPC',    backendKey: 'cpc',    description: '' },
+        ],
+        default: 'simclr' },
       { key: 'pretrain_epochs', label: 'Pretrain Epochs', type: 'slider', min: 10, max: 200, step: 10, default: 50 },
+      { key: 'latent_dim',      label: 'Latent Dimension', type: 'slider', min: 16, max: 256, step: 16, default: 64 },
     ],
   },
 ];
 
-type NameModalProps = {
-  open: boolean;
-  title: string;
-  description: string;
-  value: string;
-  placeholder: string;
-  error: string;
-  confirmLabel: string;
-  onChange: (value: string) => void;
-  onConfirm: () => void;
-  onClose: () => void;
+const modelColorMap = {
+  cyan:    { border: 'border-cyan-500/30',    bg: 'bg-cyan-500/10',    text: 'text-cyan-400',    badge: 'cyan'    as const },
+  blue:    { border: 'border-blue-500/30',    bg: 'bg-blue-500/10',    text: 'text-blue-400',    badge: 'blue'    as const },
+  violet:  { border: 'border-violet-500/30',  bg: 'bg-violet-500/10',  text: 'text-violet-400',  badge: 'violet'  as const },
+  emerald: { border: 'border-emerald-500/30', bg: 'bg-emerald-500/10', text: 'text-emerald-400', badge: 'emerald' as const },
 };
 
-function NameModal({
-  open,
-  title,
-  description,
-  value,
-  placeholder,
-  error,
-  confirmLabel,
-  onChange,
-  onConfirm,
-  onClose,
-}: NameModalProps) {
-  if (!open) return null;
+// ─── Name modal ────────────────────────────────────────────────────────────────
 
+function NameModal({
+  open, title, description, value, placeholder, error, loading,
+  onChange, onConfirm, onClose,
+}: {
+  open: boolean; title: string; description: string; value: string;
+  placeholder: string; error: string; loading?: boolean;
+  onChange: (v: string) => void; onConfirm: () => void; onClose: () => void;
+}) {
+  if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 px-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-950 p-5 shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 px-4">
+      <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0d1220] p-6 shadow-2xl">
         <h3 className="text-base font-semibold text-slate-100 mb-1">{title}</h3>
         <p className="text-xs text-slate-500 mb-4">{description}</p>
         <input
-          value={value}
-          onChange={event => onChange(event.target.value)}
+          value={value} onChange={e => onChange(e.target.value)}
           placeholder={placeholder}
-          className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+          className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/60"
         />
-        {error && (
-          <p className="text-[11px] text-rose-400 mt-2">{error}</p>
-        )}
+        {error && <p className="text-[11px] text-rose-400 mt-2">{error}</p>}
         <div className="flex items-center justify-end gap-2 mt-5">
-          <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" size="sm" onClick={onConfirm} disabled={Boolean(error) || value.trim().length === 0}>
-            {confirmLabel}
+          <Button variant="ghost" size="sm" onClick={onClose} disabled={loading}>Cancel</Button>
+          <Button variant="primary" size="sm" onClick={onConfirm}
+            disabled={Boolean(error) || value.trim().length === 0} loading={loading}>
+            Run Experiment
           </Button>
         </div>
       </div>
@@ -229,588 +218,349 @@ function NameModal({
   );
 }
 
+// ─── Main component ────────────────────────────────────────────────────────────
+
 export function Pipeline() {
+  const navigate = useNavigate();
+  useAppStore();
+  const { activeDatasetId, activeDatasetName, runningExperiment, runExperimentError } = getState();
+
+  // Dataset selector (re-use old datasets)
+  const [datasets, setDatasets]     = useState<DatasetItem[]>([]);
+  const [selectedDatasetId, setSelectedDatasetId] = useState<number | null>(activeDatasetId);
+  const [loadingDatasets, setLoadingDatasets]     = useState(false);
+
+  useEffect(() => {
+    setLoadingDatasets(true);
+    fetchDatasets()
+      .then(ds => { setDatasets(ds); if (!selectedDatasetId && ds.length > 0) setSelectedDatasetId(ds[0].data_id); })
+      .catch(() => {})
+      .finally(() => setLoadingDatasets(false));
+  }, []);
+
+  useEffect(() => { if (activeDatasetId) setSelectedDatasetId(activeDatasetId); }, [activeDatasetId]);
+
+  const selectedDataset = datasets.find(d => d.data_id === selectedDatasetId) ?? null;
+  const displayDatasetName = selectedDataset?.file_name ?? activeDatasetName ?? null;
+
+  // Preprocessing state
   const [enabled, setEnabled] = useState<Record<StepId, boolean>>({
-    clr_ilr: true,
+    clr_ilr: false,
     zero_inflation: false,
     batch_correction: false,
-    rarefaction: true,
-    prevalence: true,
+    rarefaction: false,
+    prevalence: false,
     phylogenetic_ilr: false,
   });
-  const [stepOrder, setStepOrder] = useState<StepId[]>(pipelineSteps.map(step => step.id));
-  const [expanded, setExpanded] = useState<StepId | null>('clr_ilr');
-  const [clrMethod, setClrMethod] = useState<'clr' | 'ilr'>('clr');
+  const [stepOrder, setStepOrder] = useState<StepId[]>(pipelineSteps.map(s => s.id));
+  const [expanded, setExpanded]   = useState<StepId | null>('clr_ilr');
   const [rarefactionDepth, setRarefactionDepth] = useState(10000);
-  const [minPrevalence, setMinPrevalence] = useState(10);
-  const [batchCovariate, setBatchCovariate] = useState('collection_site');
+  const [minPrevalence, setMinPrevalence]       = useState(10);
 
-  const [selectedModelType, setSelectedModelType] = useState<ModelTypeId>('supervised');
+  // Model state
+  const [selectedCategoryId, setSelectedCategoryId] = useState<ModelCategoryConfig['id']>('unsupervised');
+  // paramValues stores backendKey for select params
   const [paramValues, setParamValues] = useState<Record<string, number | string | boolean>>(() => {
-    const defaults: Record<string, number | string | boolean> = {};
-    modelTypes.forEach(model => {
-      model.params.forEach(param => {
-        defaults[param.key] = param.default;
-      });
-    });
-    return defaults;
+    const d: Record<string, number | string | boolean> = {};
+    MODEL_CATEGORIES.forEach(m => m.params.forEach(p => { d[p.key] = p.default; }));
+    return d;
   });
-  const [modelBackbone, setModelBackbone] = useState('');
 
-  const [pipelineName, setPipelineName] = useState('Untitled Pipeline');
-  const [pipelineNameDraft, setPipelineNameDraft] = useState('');
-  const [templateNameDraft, setTemplateNameDraft] = useState('');
-  const [experimentNameDraft, setExperimentNameDraft] = useState('');
-
-  const [pipelineModalOpen, setPipelineModalOpen] = useState(false);
-  const [templateModalOpen, setTemplateModalOpen] = useState(false);
-  const [experimentModalOpen, setExperimentModalOpen] = useState(false);
-
-  const [savedPipelines, setSavedPipelines] = useState<string[]>([
-    'Baseline CLR Pipeline',
-    'IBD Preprocess v2',
-  ]);
-  const [savedTemplates, setSavedTemplates] = useState<string[]>([
-    'CRC Template',
-  ]);
-  const [savedExperiments, setSavedExperiments] = useState<string[]>([
-    'HMP2-CLR-Supervised',
-  ]);
-
-  const [loadedPipeline, setLoadedPipeline] = useState('');
-  const [selectedDataset, setSelectedDataset] = useState('HMP2 Cohort A');
-
-  const datasets = ['HMP2 Cohort A', 'CRC Study 2024', 'IBD Multi-site', 'Neonatal Gut Pilot'];
+  // Experiment modal
+  const [modalOpen, setModalOpen]       = useState(false);
+  const [expNameDraft, setExpNameDraft] = useState('');
+  const [usedNames, setUsedNames]       = useState<string[]>([]);
+  const [successMsg, setSuccessMsg]     = useState<string | null>(null);
+  const [localError, setLocalError]     = useState<string | null>(null);
 
   const orderedSteps = useMemo(
-    () => stepOrder.map(id => pipelineSteps.find(step => step.id === id)).filter(Boolean) as PipelineStepConfig[],
+    () => stepOrder.map(id => pipelineSteps.find(s => s.id === id)).filter(Boolean) as PipelineStepConfig[],
     [stepOrder]
   );
+  const activeCount    = Object.values(enabled).filter(Boolean).length;
+  const activeCategory = MODEL_CATEGORIES.find(m => m.id === selectedCategoryId) ?? MODEL_CATEGORIES[0];
+  const mc             = modelColorMap[activeCategory.color];
 
-  const activeCount = Object.values(enabled).filter(Boolean).length;
-
-  const activeModel = modelTypes.find(model => model.id === selectedModelType) ?? modelTypes[0];
-  const modelColor = colorMap[activeModel.color];
-
-  const setParam = (key: string, value: number | string | boolean) => {
+  const setParam = (key: string, value: number | string | boolean) =>
     setParamValues(prev => ({ ...prev, [key]: value }));
-  };
 
-  const toggleStep = (id: StepId, val: boolean) => {
-    setEnabled(e => ({ ...e, [id]: val }));
-  };
-
-  const moveStep = (id: StepId, direction: 'up' | 'down') => {
+  const moveStep = (id: StepId, dir: 'up' | 'down') => {
     setStepOrder(order => {
-      const index = order.indexOf(id);
-      if (index < 0) return order;
-      const nextIndex = direction === 'up' ? index - 1 : index + 1;
-      if (nextIndex < 0 || nextIndex >= order.length) return order;
-      const updated = [...order];
-      [updated[index], updated[nextIndex]] = [updated[nextIndex], updated[index]];
-      return updated;
+      const idx = order.indexOf(id);
+      const nxt = dir === 'up' ? idx - 1 : idx + 1;
+      if (nxt < 0 || nxt >= order.length) return order;
+      const u = [...order]; [u[idx], u[nxt]] = [u[nxt], u[idx]]; return u;
     });
   };
 
-  const isUniqueName = (name: string, list: string[]) => (
-    !list.some(item => item.toLowerCase() === name.trim().toLowerCase())
-  );
+  // Resolve the backendKey for the selected algorithm
+  const resolveModelType = (): string => {
+    const selectorKey: Record<string, string> = {
+      supervised:      'supervised_model',
+      statistical:     'statistical_method',
+      unsupervised:    'unsupervised_model',
+      self_supervised: 'ssl_model',
+    };
+    const key = selectorKey[selectedCategoryId];
+    return key ? String(paramValues[key] ?? activeCategory.models[0].backendKey) : activeCategory.models[0].backendKey;
+  };
 
-  const pipelineNameError = pipelineNameDraft.trim().length === 0
-    ? ''
-    : isUniqueName(pipelineNameDraft, savedPipelines)
-      ? ''
-      : 'This pipeline name already exists.';
+  const resolveHyperparams = (): Record<string, unknown> => {
+    const hp: Record<string, unknown> = {};
+    activeCategory.params.forEach(p => {
+      // Always pass non-selector params; selector params are already resolved as model_type
+      if (p.type !== 'select') hp[p.key] = paramValues[p.key];
+    });
+    hp['minReadCount']   = rarefactionDepth;
+    hp['minPrevalence']  = minPrevalence;
+    hp['n_clusters']     = paramValues['n_clusters'] ?? 5;
+    hp['n_components']   = paramValues['n_components'] ?? 10;
+    return hp;
+  };
 
-  const templateNameError = templateNameDraft.trim().length === 0
-    ? ''
-    : isUniqueName(templateNameDraft, savedTemplates)
-      ? ''
-      : 'This template name already exists.';
+  const expNameError = usedNames.some(n => n.toLowerCase() === expNameDraft.trim().toLowerCase())
+    ? 'Name already used in this session.' : '';
 
-  const experimentNameError = experimentNameDraft.trim().length === 0
-    ? ''
-    : isUniqueName(experimentNameDraft, savedExperiments)
-      ? ''
-      : 'This experiment name already exists.';
+  const handleRun = async () => {
+    const name = expNameDraft.trim();
+    if (!name || expNameError) return;
+    if (!selectedDatasetId) { setLocalError('Select a dataset first.'); setModalOpen(false); return; }
+
+    setLocalError(null); setSuccessMsg(null);
+    try {
+      const result = await submitExperiment({
+        experiment_name: name,
+        data_id: selectedDatasetId,
+        preprocessing_steps: orderedSteps.filter(s => enabled[s.id]).map(s => s.id),
+        model_category: selectedCategoryId,
+        model_type: resolveModelType(),
+        hyperparameters: resolveHyperparams(),
+      });
+      setUsedNames(prev => [...prev, name]);
+      setModalOpen(false);
+      setSuccessMsg(`"${result.experiment_name}" ${result.status}. Redirecting…`);
+      void loadExperiments();
+      setTimeout(() => navigate('/experiments'), 1600);
+    } catch (err) {
+      setModalOpen(false);
+      setLocalError(err instanceof Error ? err.message : 'Experiment failed.');
+    }
+  };
 
   return (
     <PageLayout
       title="Pipeline Builder"
-      subtitle="Design preprocessing and model selection in one place"
+      subtitle="Configure preprocessing and model training"
       actions={
         <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<Save size={13} />}
-            onClick={() => {
-              setTemplateNameDraft('');
-              setTemplateModalOpen(true);
-            }}
-          >
-            Save Template
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            icon={<Play size={13} />}
-            onClick={() => {
-              setExperimentNameDraft('');
-              setExperimentModalOpen(true);
-            }}
-          >
-            Start Experiment
+          <Button variant="outline" size="sm" icon={<Save size={13} />}>Save Template</Button>
+          <Button variant="primary" size="sm" icon={<Play size={13} />}
+            loading={runningExperiment}
+            onClick={() => { setExpNameDraft(''); setLocalError(null); setSuccessMsg(null); setModalOpen(true); }}>
+            {runningExperiment ? 'Running…' : 'Start Experiment'}
           </Button>
         </div>
       }
     >
       <div className="max-w-6xl mx-auto space-y-6">
 
-        {/* Pipeline context */}
+        {/* ── Dataset selector ──────────────────────────────────────────── */}
         <Card className="p-5">
-          <div className="grid grid-cols-1 lg:grid-cols-[2fr_1fr_1fr] gap-4">
-            <div>
-              <p className="text-xs text-slate-500 mb-1">Pipeline Name</p>
-              <div className="flex items-center gap-3">
-                <p className="text-lg font-semibold text-slate-100 truncate">{pipelineName}</p>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  icon={<Sliders size={12} />}
-                  onClick={() => {
-                    setPipelineNameDraft('');
-                    setPipelineModalOpen(true);
-                  }}
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className={cn('w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
+              selectedDatasetId ? 'bg-emerald-500/10' : 'bg-slate-800')}>
+              <Database size={16} className={selectedDatasetId ? 'text-emerald-400' : 'text-slate-600'} />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-xs text-slate-500">Dataset</p>
+              <p className="text-sm font-semibold text-slate-200 truncate">{displayDatasetName ?? 'None selected'}</p>
+            </div>
+
+            {datasets.length > 0 ? (
+              <div className="flex items-center gap-2">
+                <History size={13} className="text-slate-500" />
+                <select
+                  value={selectedDatasetId ?? ''}
+                  onChange={e => setSelectedDatasetId(Number(e.target.value))}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-300 focus:outline-none focus:border-cyan-500/50"
                 >
-                  Name Pipeline
-                </Button>
+                  {datasets.map(d => (
+                    <option key={d.data_id} value={d.data_id}>
+                      {d.file_name ?? `Dataset #${d.data_id}`}
+                      {d.row_count ? ` (${d.row_count} samples)` : ''}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <p className="text-xs text-slate-600 mt-1">Names are unique. No overrides allowed.</p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-500 mb-1">Load Saved Pipeline</p>
-              <select
-                value={loadedPipeline}
-                onChange={event => {
-                  setLoadedPipeline(event.target.value);
-                  if (event.target.value) setPipelineName(event.target.value);
-                }}
-                className="w-full bg-slate-900/60 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-300 focus:outline-none focus:border-cyan-500/50"
-              >
-                <option value="">Select pipeline...</option>
-                {savedPipelines.map(name => (
-                  <option key={name} value={name}>{name}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <p className="text-xs text-slate-500 mb-1">Apply To Dataset</p>
-              <select
-                value={selectedDataset}
-                onChange={event => setSelectedDataset(event.target.value)}
-                className="w-full bg-slate-900/60 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-300 focus:outline-none focus:border-cyan-500/50"
-              >
-                {datasets.map(dataset => (
-                  <option key={dataset} value={dataset}>{dataset}</option>
-                ))}
-              </select>
-            </div>
+            ) : (
+              <Button variant="outline" size="sm" onClick={() => navigate('/ingest')}>Upload Dataset</Button>
+            )}
+
+            {selectedDatasetId && <Badge variant="emerald">ID {selectedDatasetId}</Badge>}
           </div>
         </Card>
 
-        <div className="space-y-4">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-wider">Preprocessing Pipeline</h3>
-            <p className="text-xs text-slate-600">Choose what to include and re-order steps to match your study design.</p>
+        {/* ── Status messages ───────────────────────────────────────────── */}
+        {(localError || runExperimentError) && (
+          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 flex items-center gap-3 text-xs text-rose-200">
+            <AlertCircle size={14} className="shrink-0" /> {localError ?? runExperimentError}
           </div>
+        )}
+        {successMsg && (
+          <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex items-center gap-3 text-xs text-emerald-200">
+            <CheckCircle size={14} className="shrink-0" /> {successMsg}
+          </div>
+        )}
 
-          {/* Pipeline summary bar */}
-          <Card className="p-4">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs text-slate-500 mr-1">Active pipeline:</span>
-              {orderedSteps.map(s => {
-                if (!enabled[s.id]) return null;
-                const c = colorMap[s.color];
-                return (
-                  <Badge key={s.id} variant={c.badge}>{s.shortLabel}</Badge>
-                );
-              })}
-              {activeCount === 0 && <span className="text-xs text-slate-600 italic">No steps selected</span>}
-              <div className="ml-auto flex items-center gap-1.5">
-                <span className="text-xs text-slate-500">Est. runtime:</span>
-                <span className="text-xs font-mono text-cyan-400">~{activeCount * 2}–{activeCount * 5} min</span>
-              </div>
-            </div>
-          </Card>
+        {/* ── Preprocessing steps ───────────────────────────────────────── */}
+        <div>
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Preprocessing Steps</h3>
+            <Badge variant="muted">{activeCount} / {pipelineSteps.length} active</Badge>
+          </div>
+          <div className="space-y-2.5">
+            {orderedSteps.map((step, idx) => {
+              const c = colorMap[step.color];
+              const isOn = enabled[step.id];
+              const isExp = expanded === step.id;
+              return (
+                <Card key={step.id} className={cn('overflow-hidden transition-all', isOn ? c.border : 'border-slate-800/50 opacity-70')}>
+                  <div className="flex items-center gap-3 px-4 py-3.5">
+                    <div className="flex flex-col gap-0.5 shrink-0">
+                      <button onClick={() => moveStep(step.id, 'up')} disabled={idx === 0}
+                        className="p-0.5 text-slate-700 hover:text-slate-400 disabled:opacity-20"><ArrowUp size={11} /></button>
+                      <button onClick={() => moveStep(step.id, 'down')} disabled={idx === orderedSteps.length - 1}
+                        className="p-0.5 text-slate-700 hover:text-slate-400 disabled:opacity-20"><ArrowDown size={11} /></button>
+                    </div>
+                    <div className={cn('w-8 h-8 rounded-lg flex items-center justify-center shrink-0', isOn ? c.bg : 'bg-slate-900')}>
+                      <step.icon size={15} className={isOn ? c.text : 'text-slate-600'} />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className={cn('text-sm font-semibold', isOn ? 'text-slate-200' : 'text-slate-600')}>{step.label}</p>
+                      <p className="text-[11px] text-slate-600 truncate">{step.description}</p>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <Toggle checked={isOn} onChange={val => setEnabled(e => ({ ...e, [step.id]: val }))} color="cyan" />
+                      <button onClick={() => setExpanded(isExp ? null : step.id)} className="text-slate-600 hover:text-slate-400">
+                        {isExp ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                      </button>
+                    </div>
+                  </div>
+                  {isExp && (
+                    <div className="border-t border-slate-800/60 px-5 py-4 space-y-4 bg-slate-900/30">
+                      <p className="text-xs text-slate-500 leading-relaxed">{step.detail}</p>
+                      {step.id === 'rarefaction' && (
+                        <Slider label="Minimum Read Count" min={1000} max={50000} step={1000}
+                          value={rarefactionDepth} onChange={setRarefactionDepth} color="cyan" />
+                      )}
+                      {step.id === 'prevalence' && (
+                        <Slider label="Minimum Prevalence (%)" min={1} max={50} step={1}
+                          value={minPrevalence} onChange={setMinPrevalence} unit="%" color="blue" />
+                      )}
+                    </div>
+                  )}
+                </Card>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Step cards */}
-        {orderedSteps.map((step, idx) => {
-          const Icon = step.icon;
-          const c = colorMap[step.color];
-          const isExpanded = expanded === step.id;
-          const isEnabled = enabled[step.id];
-
-          return (
-            <Card
-              key={step.id}
-              className={cn(
-                'transition-all duration-200',
-                isEnabled && `border-opacity-60 ${c.border}`
-              )}
-            >
-              {/* Header row */}
-              <div className="flex items-center gap-4 px-5 py-4">
-                {/* Order */}
-                <div className={cn(
-                  'w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold flex-shrink-0',
-                  isEnabled ? `${c.bg} ${c.text}` : 'bg-slate-900 text-slate-700'
-                )}>
-                  {String(idx + 1).padStart(2, '0')}
-                </div>
-
-                {/* Icon + label */}
-                <div className={cn(
-                  'w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0',
-                  isEnabled ? c.bg : 'bg-slate-900'
-                )}>
-                  <Icon size={18} className={isEnabled ? c.text : 'text-slate-700'} />
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <p className={cn('text-sm font-semibold', isEnabled ? 'text-slate-100' : 'text-slate-600')}>
-                      {step.label}
-                    </p>
-                    {step.reference && (
-                      <Badge variant="muted" className="text-[10px]">{step.reference}</Badge>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-500 mt-0.5 truncate">{step.description}</p>
-                </div>
-
-                <div className="flex items-center gap-3 flex-shrink-0">
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => moveStep(step.id, 'up')}
-                      className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-300 hover:bg-slate-800/60 transition-colors"
-                      disabled={idx === 0}
-                    >
-                      <ArrowUp size={13} />
-                    </button>
-                    <button
-                      onClick={() => moveStep(step.id, 'down')}
-                      className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-300 hover:bg-slate-800/60 transition-colors"
-                      disabled={idx === orderedSteps.length - 1}
-                    >
-                      <ArrowDown size={13} />
-                    </button>
-                  </div>
-                  <Toggle
-                    checked={isEnabled}
-                    onChange={v => toggleStep(step.id, v)}
-                    color={step.color === 'amber' || step.color === 'rose' ? 'violet' : step.color}
-                  />
-                  <button
-                    onClick={() => setExpanded(isExpanded ? null : step.id)}
-                    className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-300 hover:bg-slate-800/60 transition-colors"
-                  >
-                    {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                  </button>
-                </div>
-              </div>
-
-              {/* Expanded params */}
-              {isExpanded && (
-                <div className="border-t border-[#1e2d45] px-5 pb-5 pt-4">
-                  <div className="flex gap-3 mb-4">
-                    <Info size={14} className="text-slate-600 flex-shrink-0 mt-0.5" />
-                    <p className="text-xs text-slate-500 leading-relaxed">{step.detail}</p>
-                  </div>
-
-                  {step.referenceUrl && (
-                    <a
-                      href={step.referenceUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-2 text-xs text-cyan-400 hover:text-cyan-300 mb-4"
-                    >
-                      <Database size={13} />
-                      View original paper
-                    </a>
-                  )}
-
-                  {/* CLR/ILR params */}
-                  {step.id === 'clr_ilr' && (
-                    <div className="space-y-3">
-                      <p className="text-xs font-semibold text-slate-400">Transformation Method</p>
-                      <div className="flex gap-3">
-                        {(['clr', 'ilr'] as const).map(m => (
-                          <button
-                            key={m}
-                            onClick={() => setClrMethod(m)}
-                            className={cn(
-                              'px-4 py-2 rounded-xl border text-xs font-mono font-semibold uppercase tracking-wider transition-all',
-                              clrMethod === m
-                                ? 'border-cyan-500/50 bg-cyan-500/10 text-cyan-300'
-                                : 'border-slate-800 text-slate-600 hover:border-slate-700'
-                            )}
-                          >
-                            {m.toUpperCase()}
-                          </button>
-                        ))}
-                      </div>
-                      <p className="text-xs text-slate-600">
-                        {clrMethod === 'clr'
-                          ? 'CLR: symmetric, produces D-1 features, good default for most models.'
-                          : 'ILR: orthonormal basis, produces D-1 uncorrelated features, optimal for linear models.'}
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Rarefaction params */}
-                  {step.id === 'rarefaction' && (
-                    <div className="space-y-4">
-                      <Slider
-                        label="Minimum Read Depth"
-                        min={1000}
-                        max={50000}
-                        step={500}
-                        value={rarefactionDepth}
-                        onChange={setRarefactionDepth}
-                        unit=" reads"
-                        color="cyan"
-                      />
-                      <div className="bg-slate-900/50 rounded-xl p-3 text-xs text-slate-500">
-                        At this threshold, <span className="text-emerald-400 font-semibold">298 / 312</span> samples will be retained (4.5% removed).
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Prevalence params */}
-                  {step.id === 'prevalence' && (
-                    <div className="space-y-4">
-                      <Slider
-                        label="Minimum Prevalence"
-                        min={1}
-                        max={50}
-                        step={1}
-                        value={minPrevalence}
-                        onChange={setMinPrevalence}
-                        unit="%"
-                        color="blue"
-                      />
-                      <div className="bg-slate-900/50 rounded-xl p-3 text-xs text-slate-500">
-                        <span className="text-amber-400 font-semibold">1,204 taxa</span> will be removed (≤{minPrevalence}% prevalence). <span className="text-slate-400">1,643 taxa</span> will be retained.
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Batch correction params */}
-                  {step.id === 'batch_correction' && (
-                    <div className="space-y-3">
-                      <p className="text-xs font-semibold text-slate-400">Batch Variable</p>
-                      <select
-                        value={batchCovariate}
-                        onChange={e => setBatchCovariate(e.target.value)}
-                        className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-slate-300 focus:outline-none focus:border-violet-500/50 transition-colors w-full md:w-72"
-                      >
-                        {['collection_site', 'sequencing_batch', 'extraction_kit', 'operator'].map(v => (
-                          <option key={v} value={v}>{v}</option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
-                  {/* Generic enabled/disabled notice */}
-                  {!isEnabled && (
-                    <div className="flex items-center gap-2 p-3 bg-slate-900/40 rounded-xl text-xs text-slate-600">
-                      <Info size={13} />
-                      Enable this step to configure its parameters.
-                    </div>
-                  )}
-                </div>
-              )}
-            </Card>
-          );
-        })}
-
-        {/* Model selection */}
-        <div className="space-y-4 pt-2">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-wider">Model Selection</h3>
-            <p className="text-xs text-slate-600">Pick a model family, choose a backbone, and tune hyperparameters.</p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-            {modelTypes.map(model => {
-              const mc = colorMap[model.color];
-              const isSelected = selectedModelType === model.id;
+        {/* ── Model category picker ─────────────────────────────────────── */}
+        <div>
+          <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Model Category</h3>
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+            {MODEL_CATEGORIES.map(cat => {
+              const c = modelColorMap[cat.color];
+              const isSelected = selectedCategoryId === cat.id;
               return (
-                <button
-                  key={model.id}
-                  onClick={() => setSelectedModelType(model.id)}
+                <button key={cat.id} onClick={() => setSelectedCategoryId(cat.id)}
                   className={cn(
-                    'text-left p-5 rounded-2xl border transition-all duration-200 hover:scale-[1.02]',
-                    isSelected
-                      ? `${mc.border} ${mc.bg} ring-1 ring-cyan-500/20`
-                      : 'border-[#1e2d45] bg-gradient-to-br from-[#111827] to-[#0d1220] hover:border-slate-700'
-                  )}
-                >
-                  <div className={cn(
-                    'w-10 h-10 rounded-xl flex items-center justify-center mb-3 transition-all',
-                    isSelected ? mc.bg : 'bg-slate-900'
+                    'text-left p-4 rounded-2xl border transition-all duration-200 hover:scale-[1.01]',
+                    isSelected ? `${c.border} ${c.bg} ring-1 ring-inset ring-white/5` : 'border-[#1e2d45] bg-[#111827]/80 hover:border-slate-700'
                   )}>
-                    <BrainCircuit size={20} className={isSelected ? mc.text : 'text-slate-600'} />
+                  <div className={cn('w-9 h-9 rounded-xl flex items-center justify-center mb-3', isSelected ? c.bg : 'bg-slate-900')}>
+                    <BrainCircuit size={18} className={isSelected ? c.text : 'text-slate-600'} />
                   </div>
-                  <p className={cn('text-sm font-semibold mb-1', isSelected ? 'text-slate-100' : 'text-slate-500')}>
-                    {model.label}
-                  </p>
-                  <p className="text-[10px] text-slate-600 leading-relaxed line-clamp-2">{model.description}</p>
+                  <p className={cn('text-sm font-semibold mb-1', isSelected ? 'text-slate-100' : 'text-slate-500')}>{cat.label}</p>
+                  <p className="text-[10px] text-slate-600 leading-relaxed line-clamp-2">{cat.description}</p>
                   <div className="flex flex-wrap gap-1 mt-3">
-                    {model.models.map(item => (
-                      <Badge key={item} variant={mc.badge} className="text-[9px]">{item}</Badge>
+                    {cat.models.slice(0, 3).map(m => (
+                      <Badge key={m.backendKey} variant={c.badge} className="text-[9px]">{m.label}</Badge>
                     ))}
+                    {cat.models.length > 3 && <Badge variant="muted" className="text-[9px]">+{cat.models.length - 3}</Badge>}
                   </div>
                 </button>
               );
             })}
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_2fr] gap-6">
-            <Card className="p-5">
-              <div className="flex items-center gap-2 mb-3">
-                <BrainCircuit size={16} className={modelColor.text} />
-                <p className="text-sm font-semibold text-slate-200">{activeModel.label}</p>
-              </div>
-              <p className="text-xs text-slate-500 mb-4">{activeModel.description}</p>
-              <p className="text-xs font-semibold text-slate-500 mb-2 uppercase tracking-wider">Included Models</p>
-              <div className="flex flex-wrap gap-2">
-                {activeModel.models.map(item => (
-                  <Badge key={item} variant={modelColor.badge}>{item}</Badge>
-                ))}
-              </div>
-              <div className="mt-4">
-                <label className="text-xs text-slate-500 mb-2 block">Model Backbone</label>
-                <input
-                  value={modelBackbone}
-                  onChange={event => setModelBackbone(event.target.value)}
-                  placeholder="e.g., SimCLR encoder or linear head"
-                  className="w-full bg-slate-900/60 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
-                />
-              </div>
-            </Card>
-
-            <Card>
-              <div className="flex items-center justify-between px-6 py-4 border-b border-[#1e2d45]">
-                <div className="flex items-center gap-2">
-                  <Sliders size={16} className="text-slate-500" />
-                  <p className="text-sm font-semibold text-slate-200">Hyperparameters</p>
-                  <Badge variant="muted">{activeModel.params.length} params</Badge>
-                </div>
-              </div>
-              <div className="p-6 space-y-6">
-                {activeModel.params.map(param => (
-                  <div key={param.key}>
-                    {param.type === 'slider' && (
-                      <Slider
-                        label={param.label}
-                        min={param.min!}
-                        max={param.max!}
-                        step={param.step}
-                        value={paramValues[param.key] as number}
-                        onChange={value => setParam(param.key, value)}
-                        unit={param.unit}
-                        color="cyan"
-                      />
-                    )}
-                    {param.type === 'select' && (
-                      <div>
-                        <label className="text-sm text-slate-400 mb-2 block">{param.label}</label>
-                        <select
-                          value={paramValues[param.key] as string}
-                          onChange={event => setParam(param.key, event.target.value)}
-                          className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-slate-300 focus:outline-none focus:border-cyan-500/50 transition-colors"
-                        >
-                          {param.options?.map(option => (
-                            <option key={option} value={option}>{option}</option>
-                          ))}
-                        </select>
+          {/* ── Hyperparameters ────────────────────────────────────────── */}
+          <Card className="mt-4">
+            <div className="flex items-center gap-2 px-5 py-4 border-b border-[#1e2d45]">
+              <Sliders size={15} className="text-slate-500" />
+              <p className="text-sm font-semibold text-slate-200">Configure — {activeCategory.label}</p>
+            </div>
+            <div className="p-5 space-y-5">
+              {activeCategory.params.map(param => {
+                if (param.type === 'select' && param.options) {
+                  return (
+                    <div key={param.key}>
+                      <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2 block">{param.label}</label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {param.options.map(opt => {
+                          const isActive = paramValues[param.key] === opt.backendKey;
+                          return (
+                            <button key={opt.backendKey}
+                              onClick={() => setParam(param.key, opt.backendKey)}
+                              className={cn(
+                                'text-left px-4 py-3 rounded-xl border text-sm transition-all',
+                                isActive
+                                  ? `${mc.border} ${mc.bg} ${mc.text} font-semibold`
+                                  : 'border-slate-800 text-slate-500 hover:border-slate-700 hover:text-slate-400'
+                              )}>
+                              {opt.label}
+                            </button>
+                          );
+                        })}
                       </div>
-                    )}
-                    {param.type === 'toggle' && (
-                      <div className="flex items-center justify-between">
-                        <p className="text-sm text-slate-400">{param.label}</p>
-                        <Toggle
-                          checked={Boolean(paramValues[param.key])}
-                          onChange={value => setParam(param.key, value)}
-                          color="cyan"
-                        />
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </Card>
-          </div>
+                    </div>
+                  );
+                }
+                if (param.type === 'slider') {
+                  return (
+                    <Slider key={param.key} label={param.label}
+                      min={param.min!} max={param.max!} step={param.step}
+                      value={paramValues[param.key] as number}
+                      onChange={v => setParam(param.key, v)}
+                      unit={param.unit} color="cyan" />
+                  );
+                }
+                if (param.type === 'toggle') {
+                  return (
+                    <div key={param.key} className="flex items-center justify-between">
+                      <p className="text-sm text-slate-400">{param.label}</p>
+                      <Toggle checked={Boolean(paramValues[param.key])} onChange={v => setParam(param.key, v)} color="cyan" />
+                    </div>
+                  );
+                }
+                return null;
+              })}
+            </div>
+          </Card>
         </div>
       </div>
 
       <NameModal
-        open={pipelineModalOpen}
-        title="Name this pipeline"
-        description="Save a unique name for reuse and sharing."
-        value={pipelineNameDraft}
-        placeholder="e.g., HMP2 CLR + ANCOM"
-        error={pipelineNameError}
-        confirmLabel="Save Name"
-        onChange={setPipelineNameDraft}
-        onClose={() => setPipelineModalOpen(false)}
-        onConfirm={() => {
-          const name = pipelineNameDraft.trim();
-          if (!name || pipelineNameError) return;
-          setPipelineName(name);
-          setSavedPipelines(list => [...list, name]);
-          setLoadedPipeline(name);
-          setPipelineModalOpen(false);
-        }}
-      />
-
-      <NameModal
-        open={templateModalOpen}
-        title="Save pipeline as template"
-        description="Store the configuration without running an experiment."
-        value={templateNameDraft}
-        placeholder="e.g., CRC Preprocess Template"
-        error={templateNameError}
-        confirmLabel="Save Template"
-        onChange={setTemplateNameDraft}
-        onClose={() => setTemplateModalOpen(false)}
-        onConfirm={() => {
-          const name = templateNameDraft.trim();
-          if (!name || templateNameError) return;
-          setSavedTemplates(list => [...list, name]);
-          setTemplateModalOpen(false);
-        }}
-      />
-
-      <NameModal
-        open={experimentModalOpen}
-        title="Start experiment"
-        description="Provide a unique experiment name for MLflow tracking."
-        value={experimentNameDraft}
-        placeholder="e.g., IBD-CLR-RF-v1"
-        error={experimentNameError}
-        confirmLabel="Start"
-        onChange={setExperimentNameDraft}
-        onClose={() => setExperimentModalOpen(false)}
-        onConfirm={() => {
-          const name = experimentNameDraft.trim();
-          if (!name || experimentNameError) return;
-          setSavedExperiments(list => [...list, name]);
-          setExperimentModalOpen(false);
-        }}
+        open={modalOpen}
+        title="Name this Experiment"
+        description={`${activeCount} preprocessing step(s) · ${activeCategory.label} · ${resolveModelType()} · Dataset ID ${selectedDatasetId ?? '—'}`}
+        value={expNameDraft}
+        placeholder="e.g., IBD-CLR-KMeans-v1"
+        error={!selectedDatasetId ? 'Please select a dataset.' : expNameError}
+        loading={runningExperiment}
+        onChange={setExpNameDraft}
+        onClose={() => setModalOpen(false)}
+        onConfirm={handleRun}
       />
     </PageLayout>
   );

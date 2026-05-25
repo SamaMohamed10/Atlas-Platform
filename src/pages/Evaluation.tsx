@@ -1,91 +1,260 @@
-import { useMemo, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { PageLayout } from '../components/layout/PageLayout';
-import { Card, CardBody, CardHeader } from '../components/ui/Card';
+import { Card } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
-import { getState } from '../store/appStore';
-import { Download, FlaskConical } from 'lucide-react';
+import {
+  Download, FlaskConical, Trophy, Loader2,
+  AlertCircle, CheckCircle, BarChart3, ArrowUpRight,
+  Target, Activity, Sigma, Layers,
+} from 'lucide-react';
+import { cn } from '../utils/cn';
+import { getState, loadExperiments, useAppStore } from '../store/appStore';
+import { fetchExperiment } from '../services/api';
+import type { ExperimentItem, ExperimentMetrics } from '../services/api';
 
-type Metric = {
-  name: string;
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function fmtDate(iso: string) {
+  if (!iso) return '—';
+  try {
+    return new Date(iso).toLocaleString(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric',
+      hour: '2-digit', minute: '2-digit',
+    });
+  } catch { return iso; }
+}
+
+function fmtDuration(secs: number | null) {
+  if (secs == null) return '—';
+  if (secs < 60) return `${secs.toFixed(1)}s`;
+  return `${Math.floor(secs / 60)}m ${Math.round(secs % 60)}s`;
+}
+
+type MetricRow = {
+  key: string;
+  label: string;
   value: number | null;
   description: string;
-  unit?: string;
+  range: string;
+  icon: typeof Target;
+  good: 'high' | 'low' | null
+  desc?: string;
 };
 
-type ExportPreviewProps = {
-  open: boolean;
-  datasetName: string;
-  datasetDescription: string;
-  pipelineSteps: string[];
-  modelLabel: string;
-  metrics: Metric[];
-  onClose: () => void;
+function buildMetricRows(metrics: ExperimentMetrics, _cat: string): MetricRow[] {
+  const rows: MetricRow[] = [];
+  const push = (
+    key: string, label: string, value: number | null,
+    desc: string, range: string, icon: typeof Target, good: 'high' | 'low' | null
+  ) => { if (value != null && !isNaN(Number(value))) rows.push({ key, label, value, desc, description: desc, range, icon, good }); };
+
+  const extra = metrics.extra ?? {};
+  const ex = (k: string): number | null => {
+    const v = extra[k]; if (v == null) return null;
+    const n = Number(v); return isNaN(n) ? null : n;
+  };
+
+  // ── Supervised ─────────────────────────────────────────────────────────────
+  push('accuracy',     'Accuracy',     metrics.accuracy,     'Fraction of correctly classified samples. 1.0 = perfect.',            '[0, 1]',  Target,     'high');
+  push('f1_weighted',  'F1 (Weighted)', metrics.f1_weighted,  'Harmonic mean of precision & recall weighted by class frequency.',   '[0, 1]',  Activity,   'high');
+  push('roc_auc',      'ROC-AUC',      metrics.roc_auc,      'Area under ROC curve. 0.5 = random guessing, 1.0 = perfect.',        '[0, 1]',  BarChart3,  'high');
+
+  // ── Clustering / unsupervised ──────────────────────────────────────────────
+  push('silhouette',        'Silhouette Score',   metrics.silhouette,        'How tightly samples fit their cluster vs others. ≥0.5 = strong.',  '[-1, 1]', Layers,     'high');
+  push('ari',               'Adjusted Rand Index',metrics.ari,               'Clustering vs ground-truth agreement, chance-corrected.',          '[-1, 1]', CheckCircle,'high');
+  push('nmi',               'NMI',                metrics.nmi,               'Normalised Mutual Information between clusters and labels.',        '[0, 1]',  Sigma,      'high');
+  push('calinski_harabasz', 'Calinski-Harabász',  metrics.calinski_harabasz, 'Between-cluster / within-cluster dispersion. Higher = tighter.',   '[0, ∞]',  BarChart3,  'high');
+  push('davies_bouldin',    'Davies-Bouldin',      metrics.davies_bouldin,   'Avg inter-cluster similarity. Lower = more separated.',            '[0, ∞]',  BarChart3,  'low');
+
+  // ── Extra scalars from unsupervised trainers ────────────────────────────────
+  push('inertia',           'K-Means Inertia',    ex('inertia'),           'Sum of squared distances to centres. Lower = tighter clusters.',   '[0, ∞]',  BarChart3,  'low');
+  push('n_clusters_found',  'Clusters Found',     ex('n_clusters_found'),  'Number of distinct clusters the algorithm identified.',            '[1, ∞]',  Layers,     null);
+  push('noise_points',      'Noise / Outliers',   ex('noise_points'),      'Samples not assigned to any cluster (DBSCAN).',                    '[0, n]',  AlertCircle,null);
+  push('cumulative_variance_explained','Cumulative Variance', ex('cumulative_variance_explained'), 'Fraction of variance captured by the selected principal components.', '[0, 1]', BarChart3, 'high');
+  push('reconstruction_mse','Reconstruction MSE', ex('reconstruction_mse'),'Autoencoder mean squared error. Lower = better reconstruction.',   '[0, ∞]',  Activity,   'low');
+  push('reconstruction_mae','Reconstruction MAE', ex('reconstruction_mae'),'Autoencoder mean absolute error.',                                  '[0, ∞]',  Activity,   'low');
+
+  // ── Self-supervised ────────────────────────────────────────────────────────
+  push('contrastive_alignment',      'Contrastive Alignment',      ex('contrastive_alignment'),      'SimCLR: cosine similarity between augmented view pairs. Higher = better.',   '[-1, 1]', Activity,   'high');
+  push('representation_uniformity',  'Representation Uniformity',  ex('representation_uniformity'),  'SimCLR: spread of embeddings on hypersphere. Less negative = more uniform.',  '[-∞, 0]', Sigma,      null);
+  push('byol_prediction_consistency','Prediction Consistency',      ex('byol_prediction_consistency'),'BYOL: how consistently online encoder predicts EMA target.',                  '[0, 1]',  Activity,   'high');
+  push('ema_prediction_mse',         'EMA Prediction MSE',         ex('ema_prediction_mse'),         'BYOL: mean squared error between online and target embeddings.',              '[0, ∞]',  BarChart3,  'low');
+  push('masked_reconstruction_mse',  'Masked Recon. MSE',          ex('masked_reconstruction_mse'),  'MAE: reconstruction error on 50%-masked features only.',                      '[0, ∞]',  Activity,   'low');
+  push('masked_reconstruction_mae',  'Masked Recon. MAE',          ex('masked_reconstruction_mae'),  'MAE: mean absolute error on masked positions.',                               '[0, ∞]',  Activity,   'low');
+  push('reconstruction_r2',          'Reconstruction R²',          ex('reconstruction_r2'),           'MAE: fraction of masked variance explained by reconstruction.',               '[0, 1]',  BarChart3,  'high');
+  push('temporal_consistency',       'Temporal Consistency',       ex('temporal_consistency'),        'TS2Vec: avg cosine similarity between consecutive time-window embeddings.',   '[-1, 1]', Activity,   'high');
+  push('cpc_nce_accuracy',           'CPC NCE Accuracy',           ex('cpc_nce_accuracy'),            'CPC: fraction of samples where matched target ranks highest by similarity.', '[0, 1]',  Target,     'high');
+  push('predictive_r2',              'Predictive R²',              ex('predictive_r2'),               'CPC: how well context embeddings predict future-step targets.',               '[0, 1]',  BarChart3,  'high');
+  push('n_components_learned',       'Latent Dimensions',          ex('n_components_learned'),        'Number of learned embedding dimensions.',                                      '[1, ∞]',  Layers,     null);
+
+  // ── Statistical / alpha diversity ──────────────────────────────────────────
+  push('mean_shannon',  'Mean Shannon Entropy', ex('mean_shannon'),  'Avg per-sample α-diversity. Higher = richer, more even community.',    '[0, ∞]',  Activity,  'high');
+  push('std_shannon',   'Shannon Std Dev',      ex('std_shannon'),   'Spread of per-sample entropy across the cohort.',                       '[0, ∞]',  Activity,  null);
+  push('min_shannon',   'Min Shannon',          ex('min_shannon'),   'Least diverse sample in the cohort.',                                   '[0, ∞]',  Activity,  null);
+  push('max_shannon',   'Max Shannon',          ex('max_shannon'),   'Most diverse sample in the cohort.',                                    '[0, ∞]',  Activity,  null);
+  push('mean_richness', 'Mean Taxon Richness',  ex('mean_richness'), 'Average number of observed taxa per sample.',                           '[0, ∞]',  Layers,    'high');
+  push('mean_evenness', 'Pielou Evenness',      ex('mean_evenness'), 'Pielou\'s J: 1.0 = perfectly even abundance distribution.',            '[0, 1]',  Sigma,     'high');
+
+  // ── Beta diversity ──────────────────────────────────────────────────────────
+  push('mean_bray_curtis', 'Mean Bray-Curtis',   ex('mean_bray_curtis'), 'Avg β-dissimilarity. 0 = identical communities, 1 = no overlap.',  '[0, 1]',  Sigma,    null);
+  push('std_bray_curtis',  'Bray-Curtis Std Dev',ex('std_bray_curtis'),  'Spread of pairwise dissimilarity across the cohort.',              '[0, 1]',  Sigma,    null);
+
+  // ── Differential abundance ──────────────────────────────────────────────────
+  push('n_significant_proxy','Diff. Abundant Taxa',  ex('n_significant_proxy'), 'Taxa in top-10% variance — proxy for differential abundance.', '[0, n]',  Target,   'high');
+  push('pct_significant',    '% Taxa Significant',   ex('pct_significant'),     'Percentage of taxa flagged as differentially abundant.',        '[0, 100]',BarChart3,'high');
+  push('n_taxa_tested',      'Total Taxa Tested',    ex('n_taxa_tested'),       'Total number of taxa evaluated in this analysis.',              '[0, n]',  Layers,   null);
+
+  return rows;
+}
+
+function metricGrade(value: number, range: string, good: 'high' | 'low' | null): 'excellent' | 'good' | 'fair' | 'neutral' {
+  if (good == null) return 'neutral';
+  // Determine if value is in [0,1] range
+  const isNormalized = range.includes('1]') && range.startsWith('[');
+  if (!isNormalized) return 'neutral';
+  const v = good === 'low' ? 1 - value : value;
+  if (v >= 0.8) return 'excellent';
+  if (v >= 0.6) return 'good';
+  if (v >= 0.4) return 'fair';
+  return 'neutral';
+}
+
+const gradeStyle = {
+  excellent: { bar: 'bg-emerald-400', text: 'text-emerald-400', label: 'Excellent' },
+  good:      { bar: 'bg-cyan-400',    text: 'text-cyan-400',    label: 'Good' },
+  fair:      { bar: 'bg-amber-400',   text: 'text-amber-400',   label: 'Fair' },
+  neutral:   { bar: 'bg-slate-600',   text: 'text-slate-400',   label: '' },
 };
 
-function ExportPreview({
-  open,
-  datasetName,
-  datasetDescription,
-  pipelineSteps,
-  modelLabel,
-  metrics,
-  onClose,
-}: ExportPreviewProps) {
-  if (!open) return null;
+// ── Metric card ───────────────────────────────────────────────────────────────
+
+function MetricCard({ row }: { row: MetricRow }) {
+  const grade = metricGrade(row.value!, row.range, row.good);
+  const style = gradeStyle[grade];
+  const barWidth = row.range.includes('1]') && row.range.startsWith('[')
+    ? Math.max(0, Math.min(100, row.value! * 100))
+    : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 px-4">
-      <div className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-950 p-5 shadow-xl">
-        <div className="flex items-center justify-between mb-4">
+    <Card className="p-5">
+      <div className="flex items-start justify-between mb-3">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-lg bg-slate-900 flex items-center justify-center">
+            <row.icon size={15} className="text-slate-400" />
+          </div>
           <div>
-            <h3 className="text-base font-semibold text-slate-100">Export PDF Preview</h3>
-            <p className="text-xs text-slate-500">Includes dataset, pipeline, and evaluation metrics.</p>
+            <p className="text-xs text-slate-500">{row.label}</p>
+            <p className={cn('text-2xl font-bold mt-0.5', style.text)}>
+              {row.value!.toFixed(4)}
+            </p>
+          </div>
+        </div>
+        <div className="text-right">
+          <Badge variant="muted" className="text-[9px]">{row.range}</Badge>
+          {style.label && (
+            <p className={cn('text-[10px] font-semibold mt-1', style.text)}>{style.label}</p>
+          )}
+        </div>
+      </div>
+
+      {barWidth != null && (
+        <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mb-3">
+          <div
+            className={cn('h-full rounded-full transition-all duration-700', style.bar)}
+            style={{ width: `${barWidth}%` }}
+          />
+        </div>
+      )}
+
+      <p className="text-[11px] text-slate-500 leading-relaxed">{row.desc ?? row.description}</p>
+    </Card>
+  );
+}
+
+// ── Export preview modal ──────────────────────────────────────────────────────
+
+function ExportModal({
+  open, exp, metricRows, onClose,
+}: {
+  open: boolean;
+  exp: ExperimentItem | null;
+  metricRows: MetricRow[];
+  onClose: () => void;
+}) {
+  if (!open || !exp) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 px-4">
+      <div className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-950 p-5 shadow-xl max-h-[90vh] overflow-y-auto">
+        <div className="flex items-center justify-between mb-5">
+          <div>
+            <h3 className="text-base font-semibold text-slate-100">Export — {exp.experiment_name}</h3>
+            <p className="text-xs text-slate-500">Pipeline, model, and all evaluation metrics.</p>
           </div>
           <Button variant="ghost" size="sm" onClick={onClose}>Close</Button>
         </div>
 
         <div className="space-y-4">
           <Card className="p-4">
-            <p className="text-xs text-slate-500">Dataset</p>
-            <p className="text-sm font-semibold text-slate-200">{datasetName}</p>
-            <p className="text-xs text-slate-500 mt-1">{datasetDescription}</p>
+            <p className="text-xs text-slate-500 mb-1">Experiment</p>
+            <p className="text-sm font-semibold text-slate-200">{exp.experiment_name}</p>
+            <div className="flex gap-2 mt-2 flex-wrap">
+              <Badge variant="muted">{exp.model_type}</Badge>
+              <Badge variant="muted">{exp.model_category}</Badge>
+              <Badge variant="muted">{exp.status}</Badge>
+            </div>
           </Card>
 
           <Card className="p-4">
-            <p className="text-xs text-slate-500">Pipeline Used</p>
-            <p className="text-sm font-semibold text-slate-200">{modelLabel}</p>
-            <div className="flex flex-wrap gap-2 mt-2">
-              {pipelineSteps.length === 0 && <Badge variant="muted">No steps</Badge>}
-              {pipelineSteps.map(step => (
-                <Badge key={step} variant="muted">{step}</Badge>
+            <p className="text-xs text-slate-500 mb-2">Preprocessing Pipeline</p>
+            <div className="flex flex-wrap gap-2">
+              {exp.preprocessing_steps.length === 0
+                ? <Badge variant="muted">No steps</Badge>
+                : exp.preprocessing_steps.map(s => <Badge key={s} variant="muted">{s}</Badge>)}
+            </div>
+          </Card>
+
+          <Card className="p-4">
+            <p className="text-xs text-slate-500 mb-3">Evaluation Metrics</p>
+            <div className="grid grid-cols-2 gap-2">
+              {metricRows.map(row => (
+                <div key={row.key} className="flex items-center justify-between rounded-xl border border-slate-800 px-3 py-2">
+                  <div>
+                    <p className="text-xs text-slate-500">{row.label}</p>
+                    <p className="text-[10px] text-slate-600">{row.range}</p>
+                  </div>
+                  <p className="text-sm font-bold text-cyan-400">{row.value!.toFixed(4)}</p>
+                </div>
               ))}
             </div>
           </Card>
 
           <Card className="p-4">
-            <p className="text-xs text-slate-500 mb-2">Evaluation Metrics</p>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              {metrics.map(metric => (
-                <div key={metric.name} className="flex items-center justify-between rounded-lg border border-slate-800 px-3 py-2">
-                  <div>
-                    <p className="text-xs text-slate-500">{metric.name}</p>
-                    <p className="text-sm font-semibold text-slate-200">{metric.description}</p>
-                  </div>
-                  <p className="text-sm font-bold text-cyan-400">
-                    {metric.value != null ? metric.value.toFixed(2) : '--'}
-                    {metric.unit ? <span className="text-xs text-slate-500 ml-1">{metric.unit}</span> : null}
-                  </p>
-                </div>
-              ))}
+            <p className="text-xs text-slate-500 mb-1">Run Details</p>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div><span className="text-slate-600">Date: </span><span className="text-slate-300">{fmtDate(exp.created_at)}</span></div>
+              <div><span className="text-slate-600">Duration: </span><span className="text-slate-300">{fmtDuration(exp.duration_seconds)}</span></div>
+              <div><span className="text-slate-600">Status: </span><span className="text-slate-300 capitalize">{exp.status}</span></div>
+              <div><span className="text-slate-600">Experiment ID: </span><span className="text-slate-300">#{exp.experiment_id}</span></div>
             </div>
           </Card>
         </div>
 
         <div className="flex items-center justify-end gap-2 mt-5">
-          <Button variant="outline" size="sm" icon={<Download size={12} />}>
-            Download PDF
+          <Button
+            variant="outline" size="sm" icon={<Download size={12} />}
+            onClick={() => {
+              const blob = new Blob([JSON.stringify({ experiment: exp, metrics: metricRows }, null, 2)], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `${exp.experiment_name.replace(/\s+/g, '_')}_results.json`;
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+          >
+            Download JSON
           </Button>
         </div>
       </div>
@@ -93,178 +262,414 @@ function ExportPreview({
   );
 }
 
-const metricsByExperiment: Record<string, Metric[]> = {
-  'exp-001': [
-    {
-      name: 'ARI',
-      value: 0.71,
-      description: 'Measures clustering agreement corrected for chance. Range: [-1, 1]. Higher is better.',
-    },
-    {
-      name: 'NMI',
-      value: 0.68,
-      description: 'Information-theoretic cluster agreement. Range: [0, 1]. Higher is better.',
-    },
-    {
-      name: 'Silhouette',
-      value: 0.54,
-      description: 'Cohesion vs separation of clusters. Range: [-1, 1]. Higher is better.',
-    },
-  ],
-  'exp-002': [
-    {
-      name: 'ARI',
-      value: 0.84,
-      description: 'Measures clustering agreement corrected for chance. Range: [-1, 1]. Higher is better.',
-    },
-    {
-      name: 'NMI',
-      value: 0.79,
-      description: 'Information-theoretic cluster agreement. Range: [0, 1]. Higher is better.',
-    },
-    {
-      name: 'Silhouette',
-      value: 0.62,
-      description: 'Cohesion vs separation of clusters. Range: [-1, 1]. Higher is better.',
-    },
-  ],
-  'exp-003': [
-    {
-      name: 'Stability',
-      value: 0.74,
-      description: 'Consistency of clusters across resampling. Higher is better.',
-    },
-    {
-      name: 'Convergence',
-      value: 0.88,
-      description: 'Model optimization convergence score. Higher is better.',
-    },
-    {
-      name: 'Silhouette',
-      value: 0.58,
-      description: 'Cohesion vs separation of clusters. Range: [-1, 1]. Higher is better.',
-    },
-  ],
-};
+// ── Main component ────────────────────────────────────────────────────────────
+
+
+// ── Insights panel ────────────────────────────────────────────────────────────
+
+function InsightsPanel({ exp, metricRows }: { exp: ExperimentItem; metricRows: MetricRow[] }) {
+  const insights: { icon: string; color: string; text: string }[] = [];
+
+  const m = exp.metrics;
+  const extra = m.extra ?? {};
+  const cat = exp.model_category;
+
+  // Supervised insights
+  if (m.accuracy != null) {
+    const pct = (m.accuracy * 100).toFixed(1);
+    if (m.accuracy >= 0.85) insights.push({ icon: '🎯', color: 'emerald', text: `Strong classification: ${pct}% accuracy on ${extra['target_column'] ?? 'the target'}. The model reliably distinguishes between ${extra['n_classes'] ?? 'the'} classes.` });
+    else if (m.accuracy >= 0.70) insights.push({ icon: '📊', color: 'cyan', text: `Moderate classification: ${pct}% accuracy. Consider additional preprocessing or hyperparameter tuning.` });
+    else insights.push({ icon: '⚠️', color: 'amber', text: `Low accuracy (${pct}%). The classes may be highly overlapping in microbiome feature space.` });
+  }
+  if (m.roc_auc != null) {
+    if (m.roc_auc >= 0.9) insights.push({ icon: '🏆', color: 'emerald', text: `Excellent discrimination (ROC-AUC ${m.roc_auc.toFixed(3)}). The model strongly separates the classes.` });
+    else if (m.roc_auc >= 0.75) insights.push({ icon: '📈', color: 'cyan', text: `Good discrimination (ROC-AUC ${m.roc_auc.toFixed(3)}). The microbiome profile is informative for this classification task.` });
+  }
+  if (m.f1_weighted != null && m.accuracy != null) {
+    const gap = Math.abs(m.f1_weighted - m.accuracy);
+    if (gap > 0.05) insights.push({ icon: '⚖️', color: 'amber', text: `Accuracy vs F1 gap of ${(gap*100).toFixed(1)}% suggests class imbalance. The model may perform better on the majority class.` });
+  }
+
+  // Clustering insights
+  if (m.silhouette != null) {
+    if (m.silhouette >= 0.5) insights.push({ icon: '🔵', color: 'emerald', text: `Strong cluster separation (Silhouette ${m.silhouette.toFixed(3)}). The microbiome samples form distinct, well-separated groups.` });
+    else if (m.silhouette >= 0.25) insights.push({ icon: '🔵', color: 'cyan', text: `Moderate clustering (Silhouette ${m.silhouette.toFixed(3)}). Some cluster overlap exists — consider increasing k or trying DBSCAN.` });
+    else insights.push({ icon: '🔵', color: 'amber', text: `Weak clustering (Silhouette ${m.silhouette.toFixed(3)}). The data may not have strong natural groupings at this resolution.` });
+  }
+
+  // PCA insights
+  const cumVar = extra['cumulative_variance_explained'];
+  if (cumVar != null) {
+    const pct = (Number(cumVar) * 100).toFixed(1);
+    if (Number(cumVar) >= 0.8) insights.push({ icon: '📐', color: 'emerald', text: `${pct}% of microbiome variance is captured. This is a high-quality low-dimensional representation.` });
+    else if (Number(cumVar) >= 0.5) insights.push({ icon: '📐', color: 'cyan', text: `${pct}% of variance captured. Increasing components may improve downstream classification.` });
+    else insights.push({ icon: '📐', color: 'amber', text: `Only ${pct}% of variance captured. The microbiome signal is spread across many dimensions.` });
+  }
+
+  // SSL insights
+  const align = extra['contrastive_alignment'];
+  if (align != null) insights.push({ icon: '🔗', color: Number(align) > 0.7 ? 'emerald' : 'cyan', text: `SimCLR alignment score ${Number(align).toFixed(3)}: augmented views of the same sample are ${Number(align) > 0.7 ? 'strongly' : 'moderately'} similar in embedding space.` });
+
+  const byolCons = extra['byol_prediction_consistency'];
+  if (byolCons != null) insights.push({ icon: '🔁', color: Number(byolCons) > 0.9 ? 'emerald' : 'cyan', text: `BYOL consistency ${Number(byolCons).toFixed(3)}: the encoder ${Number(byolCons) > 0.9 ? 'reliably' : 'somewhat'} predicts EMA targets — representations are ${Number(byolCons) > 0.9 ? 'stable' : 'still training'}.` });
+
+  const nceAcc = extra['cpc_nce_accuracy'];
+  if (nceAcc != null) insights.push({ icon: '🎰', color: Number(nceAcc) > 0.5 ? 'emerald' : 'amber', text: `CPC correctly identifies ${(Number(nceAcc)*100).toFixed(1)}% of target samples from context. ${Number(nceAcc) > 0.5 ? 'The temporal structure is learnable.' : 'Consider longer context windows.'}` });
+
+  const tempCons = extra['temporal_consistency'];
+  if (tempCons != null) insights.push({ icon: '⏱️', color: Number(tempCons) > 0.5 ? 'emerald' : 'cyan', text: `TS2Vec temporal consistency ${Number(tempCons).toFixed(3)}: consecutive time windows are ${Number(tempCons) > 0.5 ? 'highly similar' : 'moderately correlated'} in embedding space.` });
+
+  // Alpha diversity insights
+  const shannon = extra['mean_shannon'];
+  if (shannon != null) {
+    const h = Number(shannon);
+    if (h > 3.0) insights.push({ icon: '🌿', color: 'emerald', text: `High mean α-diversity (Shannon H = ${h.toFixed(3)}). The cohort has richly diverse microbiomes — typically associated with good gut health.` });
+    else if (h > 2.0) insights.push({ icon: '🌿', color: 'cyan', text: `Moderate α-diversity (Shannon H = ${h.toFixed(3)}). Typical for a mixed clinical cohort.` });
+    else insights.push({ icon: '🌿', color: 'amber', text: `Low α-diversity (Shannon H = ${h.toFixed(3)}). Some samples may be dysbiotic. Check richness and evenness metrics.` });
+  }
+
+  const evenness = extra['mean_evenness'];
+  if (evenness != null) {
+    const j = Number(evenness);
+    if (j > 0.8) insights.push({ icon: '⚖️', color: 'emerald', text: `High Pielou evenness (J = ${j.toFixed(3)}): taxa are evenly distributed — no single taxon dominates.` });
+    else if (j < 0.5) insights.push({ icon: '⚖️', color: 'amber', text: `Low evenness (J = ${j.toFixed(3)}): a few dominant taxa are driving the community signal.` });
+  }
+
+  // Beta diversity
+  const bcMean = extra['mean_bray_curtis'];
+  if (bcMean != null) {
+    const bc = Number(bcMean);
+    if (bc > 0.7) insights.push({ icon: '🗺️', color: 'amber', text: `High β-diversity (Bray-Curtis = ${bc.toFixed(3)}). Large inter-sample differences — the cohort is compositionally heterogeneous.` });
+    else if (bc > 0.4) insights.push({ icon: '🗺️', color: 'cyan', text: `Moderate β-diversity (Bray-Curtis = ${bc.toFixed(3)}). Typical inter-subject variability.` });
+    else insights.push({ icon: '🗺️', color: 'emerald', text: `Low β-diversity (Bray-Curtis = ${bc.toFixed(3)}). Samples share similar community structures.` });
+  }
+
+  // Differential abundance
+  const pctSig = extra['pct_significant'];
+  if (pctSig != null) {
+    const p = Number(pctSig);
+    const groupComp = extra['group_comparison'] ? ` (${extra['group_comparison']})` : '';
+    if (p > 20) insights.push({ icon: '🔬', color: 'emerald', text: `${p.toFixed(1)}% of taxa show high variance${groupComp} — substantial differential abundance signal in this dataset.` });
+    else insights.push({ icon: '🔬', color: 'cyan', text: `${p.toFixed(1)}% of taxa flagged as variable${groupComp}. Focused analyses with grouping metadata may increase sensitivity.` });
+  }
+
+  // Warning
+  const warning = extra['_warning'];
+  if (warning) insights.push({ icon: '⚠️', color: 'amber', text: String(warning) });
+
+  if (insights.length === 0) return null;
+
+  const colorMap2: Record<string, string> = {
+    emerald: 'border-emerald-500/20 bg-emerald-500/5',
+    cyan:    'border-cyan-500/20 bg-cyan-500/5',
+    amber:   'border-amber-500/20 bg-amber-500/5',
+    rose:    'border-rose-500/20 bg-rose-500/5',
+  };
+  const textMap: Record<string, string> = {
+    emerald: 'text-emerald-300', cyan: 'text-cyan-300',
+    amber: 'text-amber-300', rose: 'text-rose-300',
+  };
+
+  return (
+    <Card className="p-5">
+      <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-4">
+        💡 Insights & Interpretation
+      </p>
+      <div className="space-y-3">
+        {insights.map((ins, i) => (
+          <div key={i} className={`rounded-xl border p-3.5 ${colorMap2[ins.color] ?? colorMap2.cyan}`}>
+            <p className={`text-xs leading-relaxed ${textMap[ins.color] ?? textMap.cyan}`}>
+              <span className="mr-2">{ins.icon}</span>{ins.text}
+            </p>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
 
 export function Evaluation() {
-  const { experiments } = getState();
+  const navigate = useNavigate();
   const location = useLocation();
-  const params = new URLSearchParams(location.search);
-  const initialId = params.get('experiment') ?? experiments[0]?.id ?? '';
-  const [selectedExperimentId, setSelectedExperimentId] = useState(initialId);
+  useAppStore();
 
-  const selectedExperiment = useMemo(
-    () => experiments.find(exp => exp.id === selectedExperimentId) ?? experiments[0],
-    [experiments, selectedExperimentId]
-  );
+  const params = new URLSearchParams(location.search);
+  const experimentIdParam = params.get('experiment');
+  const initialId = experimentIdParam ? Number(experimentIdParam) : null;
+
+  const { experiments, experimentsLoading } = getState();
+
+  const [selectedId, setSelectedId] = useState<number | null>(initialId);
+  const [detailExp, setDetailExp] = useState<ExperimentItem | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
 
-  const datasetName = 'Atlas Dataset';
-  const datasetDescription = 'Uploaded cohort ready for evaluation.';
+  // Load experiments list on mount if not already loaded
+  useEffect(() => {
+    if (experiments.length === 0 && !experimentsLoading) {
+      void loadExperiments();
+    }
+  }, []);
 
-  const metrics = metricsByExperiment[selectedExperiment?.id ?? ''] ?? [
-    {
-      name: 'ARI',
-      value: selectedExperiment?.ari ?? null,
-      description: 'Measures clustering agreement corrected for chance. Range: [-1, 1]. Higher is better.',
-    },
-    {
-      name: 'NMI',
-      value: selectedExperiment?.nmi ?? null,
-      description: 'Information-theoretic cluster agreement. Range: [0, 1]. Higher is better.',
-    },
-    {
-      name: 'Silhouette',
-      value: selectedExperiment?.silhouette ?? null,
-      description: 'Cohesion vs separation of clusters. Range: [-1, 1]. Higher is better.',
-    },
-  ];
+  // Auto-select first experiment if none selected
+  useEffect(() => {
+    if (!selectedId && experiments.length > 0) {
+      setSelectedId(experiments[0].experiment_id);
+    }
+  }, [experiments, selectedId]);
 
-  const pipelineInfo = selectedExperiment
-    ? {
-        preprocessing: selectedExperiment.steps.map(step => step.replace('_', ' ')),
-        model: selectedExperiment.model,
-      }
-    : {
-        preprocessing: [],
-        model: 'Unknown',
-      };
+  // Fetch detail whenever selection changes
+  useEffect(() => {
+    if (!selectedId) return;
 
-  const handleExportPdf = () => {
-    setExportOpen(true);
-  };
+    // Try local store first (instant)
+    const local = experiments.find(e => e.experiment_id === selectedId) ?? null;
+    if (local) setDetailExp(local);
+
+    // Always re-fetch from server for accuracy
+    setDetailLoading(true);
+    setDetailError(null);
+    fetchExperiment(selectedId)
+      .then(exp => {
+        setDetailExp(exp);
+        setDetailLoading(false);
+      })
+      .catch(err => {
+        setDetailError(err instanceof Error ? err.message : 'Failed to load experiment.');
+        setDetailLoading(false);
+      });
+  }, [selectedId]);
+
+  const metricRows = useMemo(
+    () => detailExp ? buildMetricRows(detailExp.metrics, detailExp.model_category) : [],
+    [detailExp]
+  );
+
+  const overallGrade = useMemo(() => {
+    if (!metricRows.length) return null;
+    const normalized = metricRows.filter(r => r.range.startsWith('[') && r.range.includes('1]'));
+    if (!normalized.length) return null;
+    const avg = normalized.reduce((sum, r) => sum + (r.good === 'low' ? 1 - r.value! : r.value!), 0) / normalized.length;
+    if (avg >= 0.8) return { label: 'Excellent', color: 'text-emerald-400', bg: 'bg-emerald-500/10', border: 'border-emerald-500/30' };
+    if (avg >= 0.6) return { label: 'Good',      color: 'text-cyan-400',    bg: 'bg-cyan-500/10',    border: 'border-cyan-500/30' };
+    if (avg >= 0.4) return { label: 'Fair',      color: 'text-amber-400',   bg: 'bg-amber-500/10',   border: 'border-amber-500/30' };
+    return { label: 'Needs improvement', color: 'text-rose-400', bg: 'bg-rose-500/10', border: 'border-rose-500/30' };
+  }, [metricRows]);
 
   return (
     <PageLayout
       title="Evaluation"
-      subtitle="Review results for a specific experiment"
+      subtitle="Review and export results for any experiment run"
       actions={
-        <Button variant="primary" size="sm" icon={<Download size={13} />} onClick={handleExportPdf}>
-          Export PDF
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline" size="sm"
+            icon={<ArrowUpRight size={13} />}
+            onClick={() => navigate('/experiments')}
+          >
+            All Experiments
+          </Button>
+          <Button
+            variant="primary" size="sm"
+            icon={<Download size={13} />}
+            disabled={!detailExp}
+            onClick={() => setExportOpen(true)}
+          >
+            Export
+          </Button>
+        </div>
       }
     >
       <div className="max-w-6xl mx-auto space-y-6">
+
+        {/* Experiment selector */}
         <Card className="p-5">
           <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-            <div>
-              <p className="text-xs text-slate-500">Select Experiment</p>
-              <div className="flex items-center gap-2 mt-1">
-                <FlaskConical size={16} className="text-cyan-400" />
-                <p className="text-sm font-semibold text-slate-200">Evaluation Setup</p>
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-cyan-500/10 flex items-center justify-center">
+                <FlaskConical size={17} className="text-cyan-400" />
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">Select Experiment</p>
+                <p className="text-sm font-semibold text-slate-200">
+                  {experimentsLoading ? 'Loading…' : `${experiments.length} available`}
+                </p>
               </div>
             </div>
+
             <select
-              value={selectedExperimentId}
-              onChange={event => setSelectedExperimentId(event.target.value)}
-              className="w-full md:w-80 bg-slate-900/60 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500/50"
+              value={selectedId ?? ''}
+              onChange={e => setSelectedId(Number(e.target.value))}
+              disabled={experimentsLoading || experiments.length === 0}
+              className="w-full md:w-96 bg-slate-900/60 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-cyan-500/50 disabled:opacity-50"
             >
+              {experiments.length === 0 && !experimentsLoading && (
+                <option value="">No experiments — run one first</option>
+              )}
               {experiments.map(exp => (
-                <option key={exp.id} value={exp.id}>
-                  {exp.name} · {exp.id}
+                <option key={exp.experiment_id} value={exp.experiment_id}>
+                  {exp.experiment_name} · {exp.model_type} · {exp.status}
                 </option>
               ))}
             </select>
           </div>
         </Card>
 
-        <div>
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-wider">Evaluation Metrics</h3>
-              <p className="text-xs text-slate-600">Metric names and descriptions are provided by the backend.</p>
-            </div>
-            <Badge variant="muted">{metrics.length} metrics</Badge>
+        {/* Error */}
+        {detailError && (
+          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 flex items-center gap-3 text-xs text-rose-200">
+            <AlertCircle size={15} className="shrink-0" />
+            {detailError}
           </div>
+        )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {metrics.map(metric => (
-              <Card key={metric.name} className="p-5">
-                <div className="flex items-start justify-between">
-                  <div>
-                    <p className="text-xs text-slate-500">{metric.name}</p>
-                    <p className="text-2xl font-bold text-cyan-400">
-                      {metric.value != null ? metric.value.toFixed(2) : '--'}
-                      {metric.unit ? <span className="text-sm text-slate-500 ml-1">{metric.unit}</span> : null}
-                    </p>
-                  </div>
-                  <Badge variant="cyan">Metric</Badge>
-                </div>
-                <p className="text-[11px] text-slate-500 mt-3 leading-relaxed">{metric.description}</p>
-              </Card>
-            ))}
+        {/* Loading spinner */}
+        {detailLoading && !detailExp && (
+          <div className="flex items-center justify-center py-16 gap-3 text-slate-400">
+            <Loader2 size={20} className="animate-spin" />
+            <span className="text-sm">Loading experiment…</span>
           </div>
-        </div>
+        )}
+
+        {detailExp && (
+          <>
+            {/* Experiment summary */}
+            <Card className="p-5">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 divide-x-0 md:divide-x divide-slate-800/60">
+                {[
+                  { label: 'Model Type',   value: detailExp.model_type,     color: 'text-slate-100' },
+                  { label: 'Category',     value: detailExp.model_category, color: 'text-cyan-400' },
+                  { label: 'Status',       value: detailExp.status,         color: detailExp.status === 'completed' ? 'text-emerald-400' : detailExp.status === 'failed' ? 'text-rose-400' : 'text-amber-400' },
+                  { label: 'Duration',     value: fmtDuration(detailExp.duration_seconds), color: 'text-slate-200' },
+                ].map(item => (
+                  <div key={item.label} className="px-4 first:pl-0">
+                    <p className="text-xs text-slate-500 mb-1">{item.label}</p>
+                    <p className={cn('text-sm font-semibold capitalize', item.color)}>{item.value || '—'}</p>
+                  </div>
+                ))}
+              </div>
+            </Card>
+
+            {/* Overall grade */}
+            {overallGrade && (
+              <Card className={cn('p-5', overallGrade.border)}>
+                <div className="flex items-center gap-4">
+                  <Trophy size={22} className="text-amber-400 shrink-0" />
+                  <div className="flex-1">
+                    <p className="text-xs text-slate-500 mb-0.5">Overall Performance</p>
+                    <p className={cn('text-lg font-bold', overallGrade.color)}>{overallGrade.label}</p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {detailExp.preprocessing_steps.map(s => (
+                      <Badge key={s} variant="muted" className="text-[9px]">{s}</Badge>
+                    ))}
+                    {detailExp.preprocessing_steps.length === 0 && (
+                      <Badge variant="muted" className="text-[9px]">No preprocessing</Badge>
+                    )}
+                  </div>
+                </div>
+              </Card>
+            )}
+
+            {/* Metrics */}
+            {metricRows.length > 0 ? (
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-wider">Evaluation Metrics</h3>
+                  <Badge variant="muted">{metricRows.length} metrics</Badge>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {metricRows.map(row => <MetricCard key={row.key} row={row} />)}
+                </div>
+              </div>
+            ) : (
+              <Card className="p-8 text-center">
+                <p className="text-slate-500 text-sm mb-1">No metrics available</p>
+                <p className="text-xs text-slate-600">
+                  {detailExp.status === 'failed'
+                    ? 'This experiment failed — check the pipeline configuration and try again.'
+                    : 'Metrics will appear here once the experiment completes.'}
+                </p>
+              </Card>
+            )}
+
+            {/* Insights panel */}
+            <InsightsPanel exp={detailExp} metricRows={metricRows} />
+
+            {/* Extra statistical / count details */}
+            {detailExp.metrics.extra && Object.keys(detailExp.metrics.extra).length > 0 && (
+              <Card className="p-5">
+                <p className="text-xs text-slate-500 uppercase tracking-wider font-semibold mb-4">Additional Results</p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {Object.entries(detailExp.metrics.extra)
+                    .filter(([, v]) => typeof v === 'number' || typeof v === 'string')
+                    .map(([k, v]) => {
+                      // Format: integers (counts) show as whole numbers; floats show 4 dp
+                      const display = typeof v === 'number'
+                        ? Number.isInteger(v) || Math.abs(v - Math.round(v)) < 1e-9
+                          ? Math.round(v).toLocaleString()
+                          : v.toFixed(4)
+                        : String(v);
+                      // Human-readable key label
+                      const label = k
+                        .replace(/_/g, ' ')
+                        .replace(/\b\w/g, c => c.toUpperCase());
+                      return (
+                        <div key={k} className="flex items-center justify-between p-3 bg-slate-900/40 rounded-xl">
+                          <p className="text-xs text-slate-400">{label}</p>
+                          <p className="text-xs font-semibold text-slate-200">{display}</p>
+                        </div>
+                      );
+                    })}
+                </div>
+              </Card>
+            )}
+
+            {/* Navigate to next experiment */}
+            {experiments.length > 1 && (
+              <div className="flex justify-center gap-3">
+                {(() => {
+                  const idx = experiments.findIndex(e => e.experiment_id === selectedId);
+                  const prev = experiments[idx + 1];
+                  const next = experiments[idx - 1];
+                  return (
+                    <>
+                      {prev && (
+                        <Button variant="outline" size="sm" onClick={() => setSelectedId(prev.experiment_id)}>
+                          ← {prev.experiment_name}
+                        </Button>
+                      )}
+                      {next && (
+                        <Button variant="outline" size="sm" onClick={() => setSelectedId(next.experiment_id)}>
+                          {next.experiment_name} →
+                        </Button>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Empty — no experiments at all */}
+        {!experimentsLoading && !detailLoading && experiments.length === 0 && (
+          <div className="flex flex-col items-center justify-center py-20 text-center">
+            <div className="w-16 h-16 rounded-3xl bg-slate-900 flex items-center justify-center mb-4">
+              <FlaskConical size={28} className="text-slate-600" />
+            </div>
+            <p className="text-slate-400 font-semibold mb-1">No experiments yet</p>
+            <p className="text-sm text-slate-600 mb-5">Run a pipeline experiment first, then come back to evaluate it.</p>
+            <Button variant="primary" size="sm" onClick={() => navigate('/pipeline')}>Go to Pipeline</Button>
+          </div>
+        )}
       </div>
 
-      <ExportPreview
+      <ExportModal
         open={exportOpen}
-        datasetName={datasetName}
-        datasetDescription={datasetDescription}
-        pipelineSteps={pipelineInfo.preprocessing}
-        modelLabel={pipelineInfo.model}
-        metrics={metrics}
+        exp={detailExp}
+        metricRows={metricRows}
         onClose={() => setExportOpen(false)}
       />
     </PageLayout>

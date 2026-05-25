@@ -1,3 +1,14 @@
+/**
+ * types/index.ts
+ * ──────────────
+ * Shared TypeScript types used across the Atlas frontend.
+ * API-shaped types (ExperimentItem, ExperimentMetrics, etc.) live in
+ * src/services/api.ts and are re-exported here for convenience.
+ */
+export type { ExperimentItem, ExperimentMetrics, IngestionResponse, DatasetItem, ModelInfo } from '../services/api';
+
+// ── UI / store types ──────────────────────────────────────────────────────────
+
 export type NavItem = {
   id: string;
   label: string;
@@ -14,31 +25,11 @@ export type PipelineStep =
   | 'prevalence'
   | 'phylogenetic_ilr';
 
-export type ModelType =
-  | 'supervised_classification'
-  | 'contrastive_clustering'
-  | 'statistical'
-  | 'time_series';
-
-export type MetricResult = {
-  name: string;
-  value: number;
-  benchmark?: number;
-  unit?: string;
-};
-
-export type ExperimentRun = {
-  id: string;
-  name: string;
-  model: ModelType;
-  steps: PipelineStep[];
-  status: 'running' | 'completed' | 'failed';
-  ari?: number;
-  nmi?: number;
-  silhouette?: number;
-  createdAt: string;
-  duration?: string;
-};
+export type ModelCategory =
+  | 'supervised'
+  | 'unsupervised'
+  | 'self_supervised'
+  | 'statistical';
 
 export type UploadedFile = {
   name: string;

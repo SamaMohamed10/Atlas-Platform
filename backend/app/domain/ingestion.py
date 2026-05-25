@@ -1,9 +1,15 @@
-from pydantic import BaseModel, ConfigDict
+"""
+domain/ingestion.py
+~~~~~~~~~~~~~~~~~~~
+Pydantic schemas returned by the ingestion API.
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel
 
 
 class IngestedFileInfo(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     file_name: str
     storage_key: str
     storage_provider: str
@@ -21,16 +27,15 @@ class IngestionResponse(BaseModel):
     metadata_file: IngestedFileInfo | None
 
 
-class DatasetSummary(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class DatasetItem(BaseModel):
     data_id: int
-    data_file_name: str | None
-    metadata_file_name: str | None
+    file_name: str | None
     row_count: int | None
     column_count: int | None
     is_time_series: bool
+    sample_id_header: str | None
+    patient_id_header: str | None
 
 
 class DatasetListResponse(BaseModel):
-    datasets: list[DatasetSummary]
+    datasets: list[DatasetItem]

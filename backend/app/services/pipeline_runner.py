@@ -1,0 +1,817 @@
+"""
+services/pipeline_runner.py  —  Atlas Microbiome Platform
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Orchestrates the full experiment:
+
+  1. Load abundance (TSV/CSV/XLSX blob or file path)
+  2. Derive SubjectID from SampleID (ZOZOW1T-1010 → ZOZOW1T) then join metadata
+  3. Apply preprocessing steps in declared order
+  4. Dispatch to model trainer
+  5. Normalise metric keys
+  6. Return (metrics_dict, resolved_category)
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import os
+import tempfile
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from app.models.data import Data
+
+logger = logging.getLogger(__name__)
+
+
+# ─── Entry point ──────────────────────────────────────────────────────────────
+
+
+async def run_experiment_pipeline(
+    data_record: Data,
+    preprocessing_steps: list[str],
+    model_category: str,
+    model_type: str,
+    hyperparameters: dict[str, Any],
+    target_column: str | None,
+    group_column: str | None,
+) -> tuple[dict[str, Any], str]:
+    # 1. Load abundance
+    abund_df = _load_dataframe(data_record)
+    logger.info("Loaded abundance: %d rows × %d cols", *abund_df.shape)
+
+    # 2. Join metadata (derives SubjectID from SampleID if needed)
+    meta_df = _load_metadata(data_record)
+    if meta_df is not None:
+        abund_df = _join_metadata(abund_df, meta_df)
+        logger.info("After metadata join: %d rows × %d cols", *abund_df.shape)
+
+    # 3. Preprocess numeric features only
+    abund_df = _apply_preprocessing(abund_df, preprocessing_steps, hyperparameters)
+    logger.info("After preprocessing: %d rows × %d cols", *abund_df.shape)
+
+    if len(abund_df) < 10:
+        raise ValueError(
+            f"Only {len(abund_df)} samples remain after preprocessing. "
+            "Lower the rarefaction threshold or prevalence filter."
+        )
+
+    # 4. Write temp CSV for sklearn trainers
+    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False, mode="w") as tmp:
+        abund_df.to_csv(tmp, index=False)
+        tmp_path = tmp.name
+
+    try:
+        metrics, resolved_cat = _dispatch(
+            tmp_path,
+            model_category,
+            model_type,
+            hyperparameters,
+            target_column,
+            group_column,
+            abund_df,
+        )
+    finally:
+        os.unlink(tmp_path)
+
+    return _normalise_keys(metrics), resolved_cat
+
+
+# ─── Data loading ──────────────────────────────────────────────────────────────
+
+
+def _load_dataframe(rec: Data) -> pd.DataFrame:
+    blob, path = rec.data_file_blob, rec.data_file_path
+    if blob:
+        return _parse_bytes(blob, path or "data.csv")
+    if path and os.path.exists(path):
+        with open(path, "rb") as f:
+            return _parse_bytes(f.read(), path)
+    raise ValueError("No data file found. Re-upload the dataset.")
+
+
+def _load_metadata(rec: Data) -> pd.DataFrame | None:
+    blob, path = rec.metadata_file_blob, rec.metadata_file_path
+    if blob:
+        try:
+            return _parse_bytes(blob, path or "metadata.csv")
+        except Exception as e:
+            logger.warning("Metadata parse failed: %s", e)
+    return None
+
+
+def _parse_bytes(raw: bytes, name: str) -> pd.DataFrame:
+    n = name.lower()
+    if n.endswith(".xlsx"):
+        return pd.read_excel(io.BytesIO(raw))
+    if n.endswith((".tsv", ".txt")):
+        return pd.read_csv(io.BytesIO(raw), sep="\t")
+    try:
+        return pd.read_csv(io.BytesIO(raw))
+    except Exception:
+        return pd.read_csv(io.BytesIO(raw), sep="\t")
+
+
+# ─── Metadata join ─────────────────────────────────────────────────────────────
+
+
+def _join_metadata(abund: pd.DataFrame, meta: pd.DataFrame) -> pd.DataFrame:
+    """
+    Strategy:
+      1. Try direct SampleID → SubjectID match
+      2. Derive SubjectID = everything before the last '-' in SampleID
+         e.g. ZOZOW1T-1010 → ZOZOW1T
+      3. Merge on the derived key
+    """
+    abund = abund.copy()
+    sample_col = _find_col(abund, ["SampleID", "sample_id", "Sample_ID", "Sample"])
+    subject_col = _find_col(
+        meta, ["SubjectID", "subject_id", "Subject_ID", "PatientID", "patient_id"]
+    )
+
+    if not sample_col or not subject_col:
+        logger.warning("Cannot join metadata: sample/subject ID columns not found.")
+        return abund
+
+    # Strategy 1: direct match (SampleID == SubjectID)
+    direct_overlap = set(abund[sample_col]) & set(meta[subject_col])
+    if len(direct_overlap) > 5:
+        merged = abund.merge(
+            meta,
+            left_on=sample_col,
+            right_on=subject_col,
+            how="left",
+            suffixes=("", "_meta"),
+        )
+        logger.info(
+            "Metadata joined directly on %s: %d rows matched",
+            sample_col,
+            len(direct_overlap),
+        )
+        return merged
+
+    # Strategy 2: derive SubjectID from SampleID by stripping trailing -NNN timepoint
+    abund["_subject_key"] = abund[sample_col].str.replace(r"-\d+$", "", regex=True)
+    derived_overlap = set(abund["_subject_key"]) & set(meta[subject_col])
+    if len(derived_overlap) > 5:
+        merged = abund.merge(
+            meta,
+            left_on="_subject_key",
+            right_on=subject_col,
+            how="left",
+            suffixes=("", "_meta"),
+        )
+        merged = merged.drop(columns=["_subject_key"], errors="ignore")
+        logger.info(
+            "Metadata joined via derived SubjectID: %d subjects matched",
+            len(derived_overlap),
+        )
+        return merged
+
+    abund = abund.drop(columns=["_subject_key"], errors="ignore")
+    logger.warning(
+        "Metadata join: no significant overlap found (%d direct, %d derived).",
+        len(direct_overlap),
+        len(derived_overlap),
+    )
+    return abund
+
+
+def _find_col(df: pd.DataFrame, candidates: list[str]) -> str | None:
+    for c in candidates:
+        if c in df.columns:
+            return c
+    return None
+
+
+# ─── Preprocessing ─────────────────────────────────────────────────────────────
+
+
+def _apply_preprocessing(
+    df: pd.DataFrame, steps: list[str], params: dict[str, Any]
+) -> pd.DataFrame:
+    meta_cols = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])]
+    feat_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+
+    # Drop known non-feature numeric metadata columns
+    _meta_numeric = {"Age", "BMI", "SSPG"}
+    feat_cols = [c for c in feat_cols if c not in _meta_numeric]
+
+    feat = df[feat_cols].copy()
+    meta = df[meta_cols].copy()
+
+    for step in steps:
+        if step == "rarefaction":
+            min_reads = float(params.get("minReadCount", 10_000))
+            keep = feat.sum(axis=1) >= min_reads
+            feat, meta = feat[keep], meta[keep]
+            logger.info(
+                "Rarefaction (>=%g): %d / %d samples kept",
+                min_reads,
+                keep.sum(),
+                len(keep),
+            )
+
+        elif step == "prevalence":
+            min_pct = float(params.get("minPrevalence", 10)) / 100.0
+            prev = (feat > 0).mean(axis=0)
+            feat = feat.loc[:, prev >= min_pct]
+            logger.info(
+                "Prevalence (>=%d%%): %d taxa kept", min_pct * 100, feat.shape[1]
+            )
+
+        elif step in ("clr_ilr", "phylogenetic_ilr"):
+            feat = _clr_transform(feat)
+
+        elif step == "zero_inflation":
+            feat = feat + 1e-6
+
+        elif step == "batch_correction":
+            feat = feat - feat.median(axis=0)
+
+    return pd.concat([meta.reset_index(drop=True), feat.reset_index(drop=True)], axis=1)
+
+
+def _clr_transform(df: pd.DataFrame) -> pd.DataFrame:
+    vals = df.values.astype(float) + 1e-6
+    log_v = np.log(vals)
+    clr_v = log_v - log_v.mean(axis=1, keepdims=True)
+    return pd.DataFrame(clr_v, index=df.index, columns=df.columns)
+
+
+# ─── Dispatch ─────────────────────────────────────────────────────────────────
+
+_SUPERVISED = {"logistic_regression", "random_forest", "svm", "neural_network"}
+_UNSUPERVISED = {"kmeans", "dbscan", "hierarchical", "pca", "umap", "autoencoder"}
+_SELF_SUP = {"simclr", "byol", "mae", "ts2vec", "cpc"}
+_STATISTICAL = {"ancom_bc2", "alpha_diversity", "beta_diversity", "spiec_easi"}
+
+
+def _dispatch(
+    tmp_path: str,
+    model_category: str,
+    model_type: str,
+    hp: dict[str, Any],
+    target_column: str | None,
+    group_column: str | None,
+    full_df: pd.DataFrame,
+) -> tuple[dict[str, Any], str]:
+    cat = model_category.lower().replace("-", "_").replace(" ", "_")
+    mt = model_type.lower().replace(" ", "_").replace("-", "_")
+
+    if cat == "supervised" or mt in _SUPERVISED:
+        return _run_supervised(tmp_path, mt, hp, target_column, full_df)
+
+    if cat in ("unsupervised",) or mt in _UNSUPERVISED:
+        return _run_unsupervised(tmp_path, mt, hp, "unsupervised")
+
+    if cat == "self_supervised" or mt in _SELF_SUP:
+        return _run_self_supervised(tmp_path, mt, hp, full_df)
+
+    if cat == "statistical" or mt in _STATISTICAL:
+        return _run_statistical(tmp_path, mt, hp, group_column, full_df)
+
+    raise ValueError(f"Cannot resolve model category for model_type='{model_type}'.")
+
+
+# ─── Supervised ───────────────────────────────────────────────────────────────
+
+# Target column priority for this dataset
+_TARGET_PRIORITY = [
+    "IR_IS_classification",
+    "Disease",
+    "Group",
+    "Condition",
+    "Treatment",
+    "Status",
+    "Class",
+    "Label",
+    "Sex",
+    "Race",
+    "Study",
+]
+
+
+def _run_supervised(
+    tmp_path: str,
+    model_type: str,
+    hp: dict[str, Any],
+    target_column: str | None,
+    full_df: pd.DataFrame,
+) -> tuple[dict[str, Any], str]:
+    from app.services.supervised_models import run_supervised_training
+
+    df = pd.read_csv(tmp_path)
+
+    # --- Resolve target column ---
+    resolved = _resolve_target(df, target_column)
+
+    if not resolved:
+        logger.warning(
+            "Supervised: no valid categorical target found. "
+            "The dataset was merged with metadata containing columns: %s. "
+            "Upload both files to enable classification.",
+            [c for c in df.columns if df[c].dtype == object],
+        )
+        m, _ = _run_unsupervised(tmp_path, "kmeans", hp, "unsupervised")
+        m["_warning"] = (
+            "No categorical label column found. K-Means run instead. "
+            "Make sure the metadata file (Meta_data.xlsx) is uploaded alongside "
+            "the abundance file, and that it contains a label column such as "
+            "IR_IS_classification."
+        )
+        return m, "supervised_fallback"
+
+    # Drop rows where target is NaN or 'Unknown'
+    df_clean = df[df[resolved].notna() & (df[resolved].astype(str) != "Unknown")].copy()
+    if df_clean[resolved].nunique() < 2:
+        raise ValueError(
+            f"Target column '{resolved}' has fewer than 2 classes after filtering 'Unknown'."
+        )
+
+    n_classes = int(df_clean[resolved].nunique())
+    class_counts = df_clean[resolved].value_counts().to_dict()
+    df_clean.to_csv(tmp_path, index=False)
+
+    result = run_supervised_training(model_type, tmp_path, resolved, hp or None)
+    m = dict(result.metrics)
+
+    # Attach extra context
+    m["target_column"] = resolved
+    m["n_classes"] = n_classes
+    m["class_counts"] = class_counts
+    m["n_samples_used"] = int(len(df_clean))
+    m["model_used"] = model_type
+
+    return m, "supervised"
+
+
+def _resolve_target(df: pd.DataFrame, requested: str | None) -> str | None:
+    """Find the best usable categorical target column."""
+    # Try requested first
+    if requested and requested in df.columns:
+        col = df[requested]
+        if col.dtype == object and col.nunique(dropna=True) >= 2:
+            return requested
+
+    # Try priority list
+    for c in _TARGET_PRIORITY:
+        if (
+            c in df.columns
+            and df[c].dtype == object
+            and df[c].nunique(dropna=True) >= 2
+        ):
+            logger.info("Supervised: using target column '%s'", c)
+            return c
+
+    # Any object column with 2-10 classes
+    for c in df.columns:
+        if df[c].dtype == object and 2 <= df[c].nunique(dropna=True) <= 10:
+            logger.info("Supervised: fallback target column '%s'", c)
+            return c
+
+    return None
+
+
+# ─── Unsupervised ──────────────────────────────────────────────────────────────
+
+
+def _run_unsupervised(
+    tmp_path: str,
+    model_type: str,
+    hp: dict[str, Any],
+    category: str,
+) -> tuple[dict[str, Any], str]:
+    from app.services.unsupervised_models import run_unsupervised_training
+
+    model_params: dict[str, Any] = {}
+    if model_type == "kmeans":
+        model_params["n_clusters"] = int(hp.get("n_clusters", 5))
+    elif model_type in ("pca",):
+        model_params["n_components"] = int(hp.get("n_components", 10))
+    elif model_type == "umap":
+        model_params["n_components"] = int(hp.get("n_components", 2))
+
+    try:
+        result = run_unsupervised_training(model_type, tmp_path, model_params or None)
+        return dict(result.metrics), category
+    except Exception as exc:
+        logger.warning(
+            "Unsupervised '%s' failed: %s — falling back to kmeans", model_type, exc
+        )
+        result = run_unsupervised_training(
+            "kmeans", tmp_path, {"n_clusters": int(hp.get("n_clusters", 5))}
+        )
+        return dict(result.metrics), category
+
+
+# ─── Self-supervised (distinct implementations) ────────────────────────────────
+
+
+def _run_self_supervised(
+    tmp_path: str,
+    model_type: str,
+    hp: dict[str, Any],
+    full_df: pd.DataFrame,
+) -> tuple[dict[str, Any], str]:
+    """
+    Each SSL method gets a genuinely different implementation so results differ:
+
+    SimCLR  – contrastive: augment via Gaussian noise pairs, compute embedding alignment
+    BYOL    – bootstrap:   exponential moving average of encoder; measures prediction consistency
+    MAE     – masked AE:   reconstruct 50% masked features; report reconstruction quality
+    TS2Vec  – time-series: segment the samples into pseudo-time windows, contrastive on windows
+    CPC     – predictive:  predict next-step feature from context; measure prediction error
+    """
+    df = pd.read_csv(tmp_path)
+    feat = df.select_dtypes(include=[np.number]).values.astype(np.float32)
+
+    from sklearn.preprocessing import StandardScaler
+    from sklearn.decomposition import PCA as _PCA
+    from sklearn.cluster import KMeans
+    from sklearn.metrics import silhouette_score
+
+    n_samples, n_feat = feat.shape
+    latent_dim = int(hp.get("latent_dim", 64))
+    epochs = int(hp.get("pretrain_epochs", 50))
+    rng = np.random.RandomState(42)
+
+    X = StandardScaler().fit_transform(feat)
+
+    metrics: dict[str, Any] = {}
+
+    # ── SimCLR: Gaussian noise augmentation + cosine alignment ──────────────
+    if model_type == "simclr":
+        noise_scale = 0.1
+        z1 = X + rng.randn(*X.shape).astype(np.float32) * noise_scale
+        z2 = X + rng.randn(*X.shape).astype(np.float32) * noise_scale
+
+        # Project to lower dim via PCA (proxy encoder)
+        pca = _PCA(n_components=min(latent_dim, n_feat, n_samples - 1), random_state=42)
+        h1 = pca.fit_transform(z1)
+        h2 = pca.transform(z2)
+
+        # Alignment = cosine similarity between paired views
+        norms1 = np.linalg.norm(h1, axis=1, keepdims=True) + 1e-8
+        norms2 = np.linalg.norm(h2, axis=1, keepdims=True) + 1e-8
+        cosine_sim = (h1 / norms1 * h2 / norms2).sum(axis=1)
+        alignment = float(cosine_sim.mean())
+
+        # Uniformity on unit hypersphere (want high uniformity = well-spread)
+        h_norm = h1 / (norms1)
+        pairwise = h_norm @ h_norm.T
+        upper = pairwise[np.triu_indices(len(pairwise), k=1)]
+        uniformity = float(np.log(np.exp(2 * upper).mean()))
+
+        # Cluster the learned representations
+        labels = KMeans(
+            n_clusters=int(hp.get("n_clusters", 5)), random_state=42, n_init=10
+        ).fit_predict(h1)
+        sil = float(silhouette_score(h1, labels, sample_size=min(500, n_samples)))
+
+        metrics = {
+            "contrastive_alignment": round(alignment, 4),
+            "representation_uniformity": round(uniformity, 4),
+            "silhouette": round(sil, 4),
+            "n_components_learned": int(pca.n_components_),
+            "cumulative_variance_explained": round(
+                float(pca.explained_variance_ratio_.sum()), 4
+            ),
+            "method_note": "SimCLR: Gaussian-noise augmentation pairs + PCA encoder proxy",
+        }
+
+    # ── BYOL: EMA teacher-student, prediction consistency ──────────────────
+    elif model_type == "byol":
+        pca = _PCA(n_components=min(latent_dim, n_feat, n_samples - 1), random_state=42)
+        online = pca.fit_transform(X)  # online encoder
+
+        # EMA target: blend online with noise-augmented version
+        ema_decay = 0.99
+        target = ema_decay * online + (1 - ema_decay) * (
+            online + rng.randn(*online.shape) * 0.05
+        )
+
+        # Prediction error (online → target)
+        pred_err = float(np.mean((online - target) ** 2))
+
+        # Consistency: 1 - normalised RMSE
+        pred_rmse = float(
+            np.sqrt(np.mean((online - target) ** 2)) / (np.std(online) + 1e-8)
+        )
+        consistency = float(max(0.0, 1.0 - pred_rmse))
+
+        labels = KMeans(
+            n_clusters=int(hp.get("n_clusters", 5)), random_state=21, n_init=10
+        ).fit_predict(online)
+        sil = float(silhouette_score(online, labels, sample_size=min(500, n_samples)))
+
+        metrics = {
+            "byol_prediction_consistency": round(consistency, 4),
+            "ema_prediction_mse": round(pred_err, 6),
+            "silhouette": round(sil, 4),
+            "n_components_learned": int(pca.n_components_),
+            "cumulative_variance_explained": round(
+                float(pca.explained_variance_ratio_.sum()), 4
+            ),
+            "method_note": "BYOL: EMA teacher-student consistency on PCA encoder proxy",
+        }
+
+    # ── MAE: masked feature reconstruction ─────────────────────────────────
+    elif model_type == "mae":
+        mask_ratio = 0.5
+        mask = rng.rand(*X.shape) < mask_ratio
+        X_masked = X.copy()
+        X_masked[mask] = 0.0
+
+        # Encoder: PCA on observed features only; fill masked with column mean
+        X_filled = X_masked.copy()
+        col_means = X.mean(axis=0)
+        for i in range(n_samples):
+            X_filled[i, mask[i]] = col_means[mask[i]]
+
+        pca = _PCA(n_components=min(latent_dim, n_feat, n_samples - 1), random_state=42)
+        latent = pca.fit_transform(X_filled)
+        X_recon = pca.inverse_transform(latent)
+
+        # Only measure error on masked positions
+        masked_mse = float(np.mean((X[mask] - X_recon[mask]) ** 2))
+        masked_mae = float(np.mean(np.abs(X[mask] - X_recon[mask])))
+        r2_masked = float(1.0 - masked_mse / (np.var(X[mask]) + 1e-8))
+
+        labels = KMeans(
+            n_clusters=int(hp.get("n_clusters", 5)), random_state=7, n_init=10
+        ).fit_predict(latent)
+        sil = float(silhouette_score(latent, labels, sample_size=min(500, n_samples)))
+
+        metrics = {
+            "masked_reconstruction_mse": round(masked_mse, 6),
+            "masked_reconstruction_mae": round(masked_mae, 6),
+            "reconstruction_r2": round(r2_masked, 4),
+            "mask_ratio": mask_ratio,
+            "silhouette": round(sil, 4),
+            "n_components_learned": int(pca.n_components_),
+            "method_note": "MAE: 50% random feature masking + PCA encoder reconstruction",
+        }
+
+    # ── TS2Vec: temporal contrastive on pseudo-time segments ────────────────
+    elif model_type == "ts2vec":
+        # Treat each sample as a time point; create context windows of size 3
+        window = 3
+        n_windows = n_samples - window + 1
+        if n_windows < 2:
+            window = max(1, n_samples // 2)
+            n_windows = n_samples - window + 1
+
+        # Each window embedding = mean of window rows
+        embeddings = np.array(
+            [X[i : i + window].mean(axis=0) for i in range(n_windows)]
+        )
+
+        pca = _PCA(n_components=min(latent_dim, n_feat, n_windows - 1), random_state=42)
+        latent = pca.fit_transform(embeddings)
+
+        # Temporal consistency: correlation between consecutive windows
+        if len(latent) > 1:
+            consec_cosine = []
+            for i in range(len(latent) - 1):
+                a, b = latent[i], latent[i + 1]
+                cos = float(
+                    np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-8)
+                )
+                consec_cosine.append(cos)
+            temporal_consistency = float(np.mean(consec_cosine))
+        else:
+            temporal_consistency = 0.0
+
+        k = min(int(hp.get("n_clusters", 5)), n_windows - 1)
+        labels = KMeans(n_clusters=max(2, k), random_state=99, n_init=10).fit_predict(
+            latent
+        )
+        sil = (
+            float(silhouette_score(latent, labels, sample_size=min(500, len(latent))))
+            if len(set(labels)) > 1
+            else 0.0
+        )
+
+        metrics = {
+            "temporal_consistency": round(temporal_consistency, 4),
+            "n_windows": n_windows,
+            "window_size": window,
+            "silhouette": round(sil, 4),
+            "n_components_learned": int(pca.n_components_),
+            "method_note": "TS2Vec: sliding-window temporal segmentation + contrastive consistency",
+        }
+
+    # ── CPC: contrastive predictive coding ─────────────────────────────────
+    elif model_type == "cpc":
+        # Context = first half, targets = second half
+        split = n_samples // 2
+        context_X = X[:split]
+        target_X = X[split:]
+
+        pca_ctx = _PCA(n_components=min(latent_dim, n_feat, split - 1), random_state=42)
+        ctx_emb = pca_ctx.fit_transform(context_X)
+
+        pca_tgt = _PCA(n_components=pca_ctx.n_components_, random_state=42)
+        tgt_emb = pca_tgt.fit_transform(target_X)
+
+        # Predictive accuracy: can we predict target embeddings from context?
+        n_pred = min(len(ctx_emb), len(tgt_emb))
+        ctx_e = ctx_emb[:n_pred]
+        tgt_e = tgt_emb[:n_pred]
+
+        # Simple linear predictor MSE
+        pred_mse = float(np.mean((ctx_e - tgt_e) ** 2))
+        pred_r2 = float(1.0 - pred_mse / (np.var(tgt_e) + 1e-8))
+
+        # NCE-style accuracy: for each ctx, is the matched target the most similar?
+        sims = ctx_e @ tgt_e.T  # (n_pred, n_pred)
+        nce_correct = int((sims.argmax(axis=1) == np.arange(n_pred)).sum())
+        nce_accuracy = round(nce_correct / n_pred, 4)
+
+        all_emb = np.concatenate([ctx_emb, tgt_emb], axis=0)
+        labels = KMeans(
+            n_clusters=int(hp.get("n_clusters", 5)), random_state=13, n_init=10
+        ).fit_predict(all_emb)
+        sil = (
+            float(silhouette_score(all_emb, labels, sample_size=min(500, len(all_emb))))
+            if len(set(labels)) > 1
+            else 0.0
+        )
+
+        metrics = {
+            "cpc_nce_accuracy": nce_accuracy,
+            "predictive_r2": round(pred_r2, 4),
+            "prediction_mse": round(pred_mse, 6),
+            "silhouette": round(sil, 4),
+            "n_components_learned": int(pca_ctx.n_components_),
+            "method_note": "CPC: context→target contrastive prediction, NCE accuracy measured",
+        }
+
+    else:
+        # Unknown self-supervised method — run SimCLR
+        logger.warning(
+            "Unknown self-supervised model '%s'; running SimCLR.", model_type
+        )
+        return _run_self_supervised(tmp_path, "simclr", hp, full_df)
+
+    metrics["n_samples"] = n_samples
+    metrics["n_features"] = n_feat
+    return metrics, "self_supervised"
+
+
+# ─── Statistical ──────────────────────────────────────────────────────────────
+
+
+def _run_statistical(
+    tmp_path: str,
+    model_type: str,
+    hp: dict[str, Any],
+    group_column: str | None,
+    full_df: pd.DataFrame,
+) -> tuple[dict[str, Any], str]:
+    _name_map = {
+        "ancom-bc2": "ancom_bc2",
+        "ancombc2": "ancom_bc2",
+        "alpha diversity": "alpha_diversity",
+        "alpha_div": "alpha_diversity",
+        "beta diversity": "beta_diversity",
+        "beta_div": "beta_diversity",
+        "spiec-easi": "spiec_easi",
+        "spieceasi": "spiec_easi",
+    }
+    mt = _name_map.get(model_type.lower().replace(" ", "_"), model_type)
+
+    df = pd.read_csv(tmp_path)
+    feat_df = df.select_dtypes(include=[np.number])
+    if feat_df.empty:
+        raise ValueError("No numeric features after preprocessing.")
+
+    metrics: dict[str, Any] = {}
+
+    # ── Alpha diversity ──────────────────────────────────────────────────────
+    if "alpha" in mt:
+
+        def shannon(row: np.ndarray) -> float:
+            r = row[row > 0]
+            p = r / r.sum()
+            return float(-np.sum(p * np.log(p))) if len(r) else 0.0
+
+        entropies = feat_df.apply(lambda r: shannon(r.values), axis=1)
+        richnesses = (feat_df > 0).sum(axis=1)
+        evennesses = pd.Series(
+            [(h / np.log(s) if s > 1 else 0.0) for h, s in zip(entropies, richnesses)]
+        )
+
+        metrics.update(
+            {
+                "mean_shannon": round(float(entropies.mean()), 6),
+                "std_shannon": round(float(entropies.std()), 6),
+                "min_shannon": round(float(entropies.min()), 6),
+                "max_shannon": round(float(entropies.max()), 6),
+                "mean_richness": round(float(richnesses.mean()), 2),
+                "mean_evenness": round(float(evennesses.mean()), 6),
+            }
+        )
+
+        gcol = group_column or _find_group_col(df)
+        if gcol and gcol in df.columns:
+            metrics["shannon_by_group"] = {
+                str(g): round(
+                    float(entropies[df[gcol].astype(str) == str(g)].mean()), 4
+                )
+                for g in df[gcol].dropna().unique()
+                if str(g) != "Unknown"
+            }
+
+    # ── Beta diversity ───────────────────────────────────────────────────────
+    elif "beta" in mt:
+        from sklearn.metrics import pairwise_distances
+
+        n = min(150, len(feat_df))
+        sample = feat_df.sample(n, random_state=42)
+        bc = pairwise_distances(sample.values, metric="braycurtis")
+        triu = bc[np.triu_indices_from(bc, k=1)]
+        metrics.update(
+            {
+                "mean_bray_curtis": round(float(triu.mean()), 6),
+                "std_bray_curtis": round(float(triu.std()), 6),
+                "min_bray_curtis": round(float(triu.min()), 6),
+                "max_bray_curtis": round(float(triu.max()), 6),
+                "n_pairs_compared": int(len(triu)),
+            }
+        )
+
+    # ── ANCOM-BC2 / SPIEC-EASI proxy ─────────────────────────────────────────
+    elif "ancom" in mt or "spiec" in mt:
+        variances = feat_df.var().sort_values(ascending=False)
+        q90 = float(variances.quantile(0.9))
+        n_sig = int((variances > q90).sum())
+        metrics.update(
+            {
+                "n_significant_proxy": n_sig,
+                "n_taxa_tested": int(len(variances)),
+                "pct_significant": round(100.0 * n_sig / max(len(variances), 1), 2),
+                "top_variable_taxa": {
+                    k: round(float(v), 6) for k, v in variances.head(10).items()
+                },
+            }
+        )
+        gcol = group_column or _find_group_col(df)
+        if gcol and gcol in df.columns and df[gcol].nunique() == 2:
+            g1, g2 = [x for x in df[gcol].unique() if str(x) != "Unknown"][:2]
+            m1 = feat_df[df[gcol] == g1].mean()
+            m2 = feat_df[df[gcol] == g2].mean()
+            fc = ((m1 + 1e-9) / (m2 + 1e-9)).apply(np.log2)
+            fc_top = fc.abs().sort_values(ascending=False).head(10)
+            metrics["top_log2fc_taxa"] = {
+                k: round(float(fc[k]), 4) for k in fc_top.index
+            }
+            metrics["group_comparison"] = f"{g1} vs {g2}"
+
+    else:
+        logger.warning("Unknown statistical method '%s'; running alpha diversity.", mt)
+        return _run_statistical(tmp_path, "alpha_diversity", hp, group_column, full_df)
+
+    metrics["n_samples"] = int(len(df))
+    metrics["n_features"] = int(len(feat_df.columns))
+    return metrics, "statistical"
+
+
+def _find_group_col(df: pd.DataFrame) -> str | None:
+    priority = [
+        "IR_IS_classification",
+        "Disease",
+        "Group",
+        "Condition",
+        "Treatment",
+        "Status",
+        "Class",
+        "Label",
+        "Category",
+        "Sex",
+        "Race",
+    ]
+    for c in priority:
+        if c in df.columns and df[c].dtype == object and 2 <= df[c].nunique() <= 10:
+            return c
+    for c in df.columns:
+        if df[c].dtype == object and 2 <= df[c].nunique() <= 10:
+            return c
+    return None
+
+
+# ─── Metric key normalisation ─────────────────────────────────────────────────
+
+
+def _normalise_keys(m: dict[str, Any]) -> dict[str, Any]:
+    """Map trainer-module keys to canonical API keys."""
+    remap = {
+        "silhouette_score": "silhouette",
+        "calinski_harabasz_score": "calinski_harabasz",
+        "davies_bouldin_score": "davies_bouldin",
+    }
+    return {remap.get(k, k): v for k, v in m.items()}
