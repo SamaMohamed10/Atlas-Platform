@@ -1,6 +1,7 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '../../utils/cn';
 import { signOutUser, useAuthStore } from '../../store/authStore';
+import { useLayout } from './LayoutContext';
 import {
   LayoutDashboard,
   Upload,
@@ -42,6 +43,7 @@ export function Sidebar() {
   const location = useLocation();
   const navigate = useNavigate();
   const { currentUser } = useAuthStore();
+  const { sidebarOpen, toggleSidebar } = useLayout();
 
   const handleSignOut = () => {
     signOutUser();
@@ -56,29 +58,41 @@ export function Sidebar() {
     .join('');
 
   return (
-    <aside className="flex flex-col w-64 min-h-screen bg-bg-primary border-r border-border fixed left-0 top-0 bottom-0 z-40">
+    <aside
+      className={cn(
+        'flex flex-col w-64 min-h-screen bg-bg-primary border-r border-border fixed left-0 top-0 bottom-0 z-40 transition-transform duration-200 ease-out',
+        sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+      )}
+    >
       {/* Logo */}
-      <div className="flex items-center gap-3 px-6 py-5 border-b border-border">
-        <div className="relative w-9 h-9 shrink-0">
-          <div className="absolute inset-0 rounded-xl bg-linear-to-br from-cyan-400 to-blue-600 opacity-20 blur-sm" />
-          <div className="relative w-9 h-9 rounded-xl bg-linear-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-lg shadow-cyan-500/20">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <circle cx="12" cy="12" r="3" fill="white" />
-              <circle cx="12" cy="4" r="2" fill="white" opacity="0.7" />
-              <circle cx="12" cy="20" r="2" fill="white" opacity="0.7" />
-              <circle cx="4" cy="12" r="2" fill="white" opacity="0.7" />
-              <circle cx="20" cy="12" r="2" fill="white" opacity="0.7" />
-              <line x1="12" y1="7" x2="12" y2="9" stroke="white" strokeWidth="1.5" opacity="0.5" />
-              <line x1="12" y1="15" x2="12" y2="17" stroke="white" strokeWidth="1.5" opacity="0.5" />
-              <line x1="7" y1="12" x2="9" y2="12" stroke="white" strokeWidth="1.5" opacity="0.5" />
-              <line x1="15" y1="12" x2="17" y2="12" stroke="white" strokeWidth="1.5" opacity="0.5" />
-            </svg>
+      <div className="flex items-center gap-3 px-6 h-16 border-b border-[#1e2d45] bg-[#080c14]/80 backdrop-blur-sm">
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          className="flex items-center gap-3 text-left group"
+          aria-label={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+        >
+          <div className="relative w-9 h-9 shrink-0">
+            <div className="absolute inset-0 rounded-xl bg-linear-to-br from-cyan-400 to-blue-600 opacity-20 blur-sm" />
+            <div className="relative w-9 h-9 rounded-xl bg-linear-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-lg shadow-cyan-500/20 group-hover:shadow-cyan-500/40 transition-shadow">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="3" fill="white" />
+                <circle cx="12" cy="4" r="2" fill="white" opacity="0.7" />
+                <circle cx="12" cy="20" r="2" fill="white" opacity="0.7" />
+                <circle cx="4" cy="12" r="2" fill="white" opacity="0.7" />
+                <circle cx="20" cy="12" r="2" fill="white" opacity="0.7" />
+                <line x1="12" y1="7" x2="12" y2="9" stroke="white" strokeWidth="1.5" opacity="0.5" />
+                <line x1="12" y1="15" x2="12" y2="17" stroke="white" strokeWidth="1.5" opacity="0.5" />
+                <line x1="7" y1="12" x2="9" y2="12" stroke="white" strokeWidth="1.5" opacity="0.5" />
+                <line x1="15" y1="12" x2="17" y2="12" stroke="white" strokeWidth="1.5" opacity="0.5" />
+              </svg>
+            </div>
           </div>
-        </div>
-        <div>
-          <h1 className="text-lg font-bold tracking-tight text-white">Atlas</h1>
-          <p className="text-[10px] text-slate-500 font-medium tracking-widest uppercase">Microbiome Platform</p>
-        </div>
+          <div>
+            <h1 className="text-lg font-bold tracking-tight text-white">Atlas</h1>
+            <p className="text-[10px] text-slate-500 font-medium tracking-widest uppercase">Microbiome Platform</p>
+          </div>
+        </button>
       </div>
 
       {/* Nav */}
