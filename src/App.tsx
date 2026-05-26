@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Sidebar } from './components/layout/Sidebar';
+import { LayoutProvider, useLayout } from './components/layout/LayoutContext';
 import { Dashboard } from './pages/Dashboard';
 import { DataIngestion } from './pages/DataIngestion';
 import { Pipeline } from './pages/Pipeline';
@@ -9,12 +10,26 @@ import { Settings } from './pages/Settings';
 import { SignIn } from './pages/SignIn';
 import { SignUp } from './pages/SignUp';
 import { useAuthStore } from './store/authStore';
+import { cn } from './utils/cn';
 
-function AppShell() {
+function AppShellBody() {
+  const { sidebarOpen, setSidebarOpen } = useLayout();
+
   return (
     <div className="min-h-screen bg-bg-primary text-slate-200">
       <Sidebar />
-      <div className="ml-64 min-h-screen">
+      {sidebarOpen && (
+        <button
+          type="button"
+          aria-label="Close sidebar"
+          className="fixed inset-0 bg-slate-950/60 z-30 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+      <div className={cn(
+        'min-h-screen transition-all duration-200',
+        sidebarOpen ? 'lg:ml-64' : 'lg:ml-0'
+      )}>
         <Routes>
           <Route path="/"            element={<Dashboard />} />
           <Route path="/ingest"      element={<DataIngestion />} />
@@ -29,6 +44,14 @@ function AppShell() {
         </Routes>
       </div>
     </div>
+  );
+}
+
+function AppShell() {
+  return (
+    <LayoutProvider>
+      <AppShellBody />
+    </LayoutProvider>
   );
 }
 

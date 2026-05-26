@@ -5,7 +5,7 @@ import { Card } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import {
-  FlaskConical, Plus, Minus, CheckCircle, Clock, AlertCircle, Search, RefreshCw, Loader2,
+  FlaskConical, Plus, Minus, CheckCircle, Clock, AlertCircle, Search, RefreshCw, Loader2, Maximize2, Minimize2,
 } from 'lucide-react';
 import { getState, loadExperiments, useAppStore } from '../store/appStore';
 import { chatAboutExperiment } from '../services/api';
@@ -157,6 +157,7 @@ export function Experiments() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [chatMaximized, setChatMaximized] = useState(false);
 
   useEffect(() => { void loadExperiments(); }, []);
 
@@ -273,6 +274,8 @@ export function Experiments() {
 
   const showUserEmpty = !experimentsLoading && !experimentsError && userExperiments.length === 0;
   const showUserNoResults = !experimentsLoading && !experimentsError && userExperiments.length > 0 && filteredUserExperiments.length === 0;
+  const chatMessagesHeight = chatMaximized ? 'max-h-[60vh]' : 'max-h-56';
+  const chatTextareaRows = chatMaximized ? 5 : 3;
 
   return (
     <PageLayout
@@ -524,100 +527,218 @@ export function Experiments() {
             </Card>
           </div>
 
-          <div className="space-y-4">
-            <Card className="p-5 space-y-4">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h4 className="text-sm font-semibold text-slate-200">Atlas Copilot</h4>
-                  <p className="text-xs text-slate-600">Ask questions about attached experiments or general trends.</p>
-                </div>
-                <Badge variant="muted">Beta</Badge>
-              </div>
-              <div className="space-y-2">
-                <p className="text-[11px] text-slate-500">Attached experiments</p>
-                {attachedExperiments.length === 0 && (
-                  <p className="text-xs text-slate-600">No experiments attached yet.</p>
-                )}
-                {attachedExperiments.map(exp => (
-                  <div key={exp.id} className="flex items-center justify-between bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
-                    <div>
-                      <p className="text-xs text-slate-200 font-semibold">{exp.name}</p>
-                      <p className="text-[10px] text-slate-600">{exp.visibility === 'public' ? 'Public' : 'Private'} · {exp.owner}</p>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon={<Minus size={12} />}
-                      onClick={() => toggleAttach(exp.id)}
+          {!chatMaximized && (
+            <div className="space-y-4">
+              <Card className="p-5 space-y-4">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <h4 className="text-sm font-semibold text-slate-200">Atlas Copilot</h4>
+                    <p className="text-xs text-slate-600">Ask questions about attached experiments or general trends.</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setChatMaximized(true)}
+                      className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-200 hover:bg-slate-800/70 transition-colors"
+                      aria-label="Maximize chat"
                     >
-                      Detach
-                    </Button>
+                      <Maximize2 size={14} />
+                    </button>
+                    <Badge variant="muted">Beta</Badge>
                   </div>
-                ))}
-              </div>
-              <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Atlas Copilot</span>
-                  <span className="text-[10px] text-slate-600">
-                    {activeExperiment ? `Context: ${activeExperiment.name}` : 'General context'}
-                  </span>
                 </div>
-                {chatMessages.length === 0 ? (
-                  <>
-                    <div className="text-xs text-slate-300 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2">
-                      I can summarize attached experiments, compare runs, or draft a pipeline preset.
-                    </div>
-                    <div className="text-xs text-slate-600">Try: “Compare ARI across attached experiments.”</div>
-                  </>
-                ) : (
-                  <div className="space-y-2 max-h-56 overflow-auto pr-1">
-                    {chatMessages.map(message => (
-                      <div
-                        key={message.id}
-                        className={
-                          message.role === 'user'
-                            ? 'text-xs text-cyan-100 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-3 py-2'
-                            : 'text-xs text-slate-200 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2'
-                        }
+                <div className="space-y-2">
+                  <p className="text-[11px] text-slate-500">Attached experiments</p>
+                  {attachedExperiments.length === 0 && (
+                    <p className="text-xs text-slate-600">No experiments attached yet.</p>
+                  )}
+                  {attachedExperiments.map(exp => (
+                    <div key={exp.id} className="flex items-center justify-between bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+                      <div>
+                        <p className="text-xs text-slate-200 font-semibold">{exp.name}</p>
+                        <p className="text-[10px] text-slate-600">{exp.visibility === 'public' ? 'Public' : 'Private'} · {exp.owner}</p>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<Minus size={12} />}
+                        onClick={() => toggleAttach(exp.id)}
                       >
-                        {message.content}
-                      </div>
-                    ))}
-                    {chatBusy && (
-                      <div className="flex items-center gap-2 text-xs text-slate-500">
-                        <Loader2 size={12} className="animate-spin" />
-                        Thinking...
-                      </div>
-                    )}
+                        Detach
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+                <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-slate-500">
+                    <span>Atlas Copilot</span>
+                    <span className="text-[10px] text-slate-600">
+                      {activeExperiment ? `Context: ${activeExperiment.name}` : 'General context'}
+                    </span>
                   </div>
-                )}
-              </div>
-              <div className="space-y-2">
-                {chatError && (
-                  <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 flex items-center gap-2">
-                    <AlertCircle size={12} className="shrink-0" />
-                    {chatError}
+                  {chatMessages.length === 0 ? (
+                    <>
+                      <div className="text-xs text-slate-300 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2">
+                        I can summarize attached experiments, compare runs, or draft a pipeline preset.
+                      </div>
+                      <div className="text-xs text-slate-600">Try: “Compare ARI across attached experiments.”</div>
+                    </>
+                  ) : (
+                    <div className={`space-y-2 ${chatMessagesHeight} overflow-auto pr-1`}>
+                      {chatMessages.map(message => (
+                        <div
+                          key={message.id}
+                          className={
+                            message.role === 'user'
+                              ? 'text-xs text-cyan-100 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-3 py-2'
+                              : 'text-xs text-slate-200 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2'
+                          }
+                        >
+                          {message.content}
+                        </div>
+                      ))}
+                      {chatBusy && (
+                        <div className="flex items-center gap-2 text-xs text-slate-500">
+                          <Loader2 size={12} className="animate-spin" />
+                          Thinking...
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  {chatError && (
+                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 flex items-center gap-2">
+                      <AlertCircle size={12} className="shrink-0" />
+                      {chatError}
+                    </div>
+                  )}
+                  <textarea
+                    rows={chatTextareaRows}
+                    value={chatInput}
+                    onChange={event => setChatInput(event.target.value)}
+                    placeholder="Ask Atlas Copilot about the attached experiments..."
+                    className="w-full resize-none bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+                  />
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={handleChatSend}
+                    disabled={chatBusy || chatInput.trim().length === 0}
+                    icon={chatBusy ? <Loader2 size={12} className="animate-spin" /> : undefined}
+                  >
+                    {chatBusy ? 'Sending' : 'Send'}
+                  </Button>
+                </div>
+              </Card>
+            </div>
+          )}
+          {chatMaximized && (
+            <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+              <Card className="w-full max-w-4xl p-6 space-y-4 border-slate-800/80 shadow-xl shadow-slate-950/50">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <h4 className="text-sm font-semibold text-slate-200">Atlas Copilot</h4>
+                    <p className="text-xs text-slate-600">Ask questions about attached experiments or general trends.</p>
                   </div>
-                )}
-                <textarea
-                  rows={3}
-                  value={chatInput}
-                  onChange={event => setChatInput(event.target.value)}
-                  placeholder="Ask Atlas Copilot about the attached experiments..."
-                  className="w-full resize-none bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
-                />
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={handleChatSend}
-                  disabled={chatBusy || chatInput.trim().length === 0}
-                  icon={chatBusy ? <Loader2 size={12} className="animate-spin" /> : undefined}
-                >
-                  {chatBusy ? 'Sending' : 'Send'}
-                </Button>
-              </div>
-            </Card>
-          </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setChatMaximized(false)}
+                      className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-200 hover:bg-slate-800/70 transition-colors"
+                      aria-label="Minimize chat"
+                    >
+                      <Minimize2 size={14} />
+                    </button>
+                    <Badge variant="muted">Beta</Badge>
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <p className="text-[11px] text-slate-500">Attached experiments</p>
+                  {attachedExperiments.length === 0 && (
+                    <p className="text-xs text-slate-600">No experiments attached yet.</p>
+                  )}
+                  {attachedExperiments.map(exp => (
+                    <div key={exp.id} className="flex items-center justify-between bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+                      <div>
+                        <p className="text-xs text-slate-200 font-semibold">{exp.name}</p>
+                        <p className="text-[10px] text-slate-600">{exp.visibility === 'public' ? 'Public' : 'Private'} · {exp.owner}</p>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<Minus size={12} />}
+                        onClick={() => toggleAttach(exp.id)}
+                      >
+                        Detach
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+                <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-slate-500">
+                    <span>Atlas Copilot</span>
+                    <span className="text-[10px] text-slate-600">
+                      {activeExperiment ? `Context: ${activeExperiment.name}` : 'General context'}
+                    </span>
+                  </div>
+                  {chatMessages.length === 0 ? (
+                    <>
+                      <div className="text-xs text-slate-300 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2">
+                        I can summarize attached experiments, compare runs, or draft a pipeline preset.
+                      </div>
+                      <div className="text-xs text-slate-600">Try: “Compare ARI across attached experiments.”</div>
+                    </>
+                  ) : (
+                    <div className={`space-y-2 ${chatMessagesHeight} overflow-auto pr-1`}>
+                      {chatMessages.map(message => (
+                        <div
+                          key={message.id}
+                          className={
+                            message.role === 'user'
+                              ? 'text-xs text-cyan-100 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-3 py-2'
+                              : 'text-xs text-slate-200 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2'
+                          }
+                        >
+                          {message.content}
+                        </div>
+                      ))}
+                      {chatBusy && (
+                        <div className="flex items-center gap-2 text-xs text-slate-500">
+                          <Loader2 size={12} className="animate-spin" />
+                          Thinking...
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  {chatError && (
+                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 flex items-center gap-2">
+                      <AlertCircle size={12} className="shrink-0" />
+                      {chatError}
+                    </div>
+                  )}
+                  <textarea
+                    rows={chatTextareaRows}
+                    value={chatInput}
+                    onChange={event => setChatInput(event.target.value)}
+                    placeholder="Ask Atlas Copilot about the attached experiments..."
+                    className="w-full resize-none bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+                  />
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={handleChatSend}
+                    disabled={chatBusy || chatInput.trim().length === 0}
+                    icon={chatBusy ? <Loader2 size={12} className="animate-spin" /> : undefined}
+                  >
+                    {chatBusy ? 'Sending' : 'Send'}
+                  </Button>
+                </div>
+              </Card>
+            </div>
+          )}
         </div>
       </div>
     </PageLayout>
