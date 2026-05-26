@@ -11,6 +11,7 @@ Implements four supervised learning models for microbiome data:
 Each trainer follows the same interface:
     train(df, target_column, params) -> TrainingResult
 """
+
 from __future__ import annotations
 
 import logging
@@ -40,17 +41,19 @@ logger = logging.getLogger(__name__)
 # Result dataclass
 # ──────────────────────────────────────────────────────────────────────────────
 
+
 @dataclass
 class TrainingResult:
     metrics: dict[str, Any]
     accuracy: float
-    model_name_suffix: str          # short tag appended to the DB model name
+    model_name_suffix: str  # short tag appended to the DB model name
     parameters_used: dict[str, Any] = field(default_factory=dict)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Shared helpers
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 def _load_and_split(
     file_path: str,
@@ -62,22 +65,63 @@ def _load_and_split(
     df = pd.read_csv(file_path)
 
     if target_column not in df.columns:
-        raise ValueError(f"Target column '{target_column}' not found in dataset. "
-                         f"Available columns: {list(df.columns)}")
+        raise ValueError(
+            f"Target column '{target_column}' not found in dataset. "
+            f"Available columns: {list(df.columns)}"
+        )
 
+    # Drop rows where target is NaN or the string 'Unknown'
+    mask = df[target_column].notna() & (
+        df[target_column].astype(str).str.strip() != "Unknown"
+    )
+    df = df[mask].copy()
+    if df.empty:
+        raise ValueError(
+            f"No samples remain after removing NaN / 'Unknown' in '{target_column}'."
+        )
+
+    # Build feature matrix: numeric columns only, excluding target
     X = df.drop(columns=[target_column]).select_dtypes(include=[np.number])
     if X.empty:
         raise ValueError("No numeric feature columns found after dropping the target.")
 
-    feature_names: list[str] = list(X.columns)
-    y_raw = df[target_column].values
+    # Drop all-NaN columns, fill remaining NaNs with column median
+    X = X.dropna(axis=1, how="all")
+    X = X.fillna(X.median(numeric_only=True))
 
+    feature_names: list[str] = list(X.columns)
+
+    # Encode target as strings so LabelEncoder never sees NaN
+    y_raw = df[target_column].astype(str).values
     le = LabelEncoder()
     y = le.fit_transform(y_raw)
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        X.values, y, test_size=test_size, random_state=random_state, stratify=y
-    )
+    n_classes = len(le.classes_)
+    if n_classes < 2:
+        raise ValueError(
+            f"Target column '{target_column}' has only one class after filtering: "
+            f"{le.classes_}. Need at least 2."
+        )
+
+    # Ensure enough samples for a stratified split
+    n_samples = len(df)
+    min_needed = n_classes * 2
+    if n_samples < min_needed:
+        raise ValueError(
+            f"Only {n_samples} labelled samples — need at least {min_needed} "
+            f"({n_classes} classes × 2) for a stratified split."
+        )
+
+    try:
+        X_train, X_test, y_train, y_test = train_test_split(
+            X.values, y, test_size=test_size, random_state=random_state, stratify=y
+        )
+    except ValueError:
+        logger.warning("Stratified split failed; using non-stratified split.")
+        X_train, X_test, y_train, y_test = train_test_split(
+            X.values, y, test_size=test_size, random_state=random_state
+        )
+
     return X_train, X_test, y_train, y_test, feature_names, le
 
 
@@ -125,7 +169,6 @@ DEFAULT_LR_PARAMS: dict[str, Any] = {
     "C": 1.0,
     "max_iter": 1000,
     "solver": "lbfgs",
-    "multi_class": "auto",
     "random_state": 42,
 }
 
@@ -135,19 +178,25 @@ def train_logistic_regression(
     target_column: str,
     params: dict[str, Any] | None = None,
 ) -> TrainingResult:
-    logger.info("Training Logistic Regression | file=%s target=%s", file_path, target_column)
+    logger.info(
+        "Training Logistic Regression | file=%s target=%s", file_path, target_column
+    )
     hp = {**DEFAULT_LR_PARAMS, **(params or {})}
 
     X_train, X_test, y_train, y_test, _, le = _load_and_split(file_path, target_column)
 
-    clf = Pipeline([
-        ("scaler", StandardScaler()),
-        ("model", LogisticRegression(**hp)),
-    ])
+    clf = Pipeline(
+        [
+            ("scaler", StandardScaler()),
+            ("model", LogisticRegression(**hp)),
+        ]
+    )
     clf.fit(X_train, y_train)
 
     y_pred = clf.predict(X_test)
-    y_prob = clf.predict_proba(X_test) if hasattr(clf["model"], "predict_proba") else None
+    y_prob = (
+        clf.predict_proba(X_test) if hasattr(clf["model"], "predict_proba") else None
+    )
 
     metrics = _compute_metrics(y_test, y_pred, y_prob, le)
     logger.info("LR training complete | accuracy=%.4f", metrics["accuracy"])
@@ -184,7 +233,9 @@ def train_random_forest(
     logger.info("Training Random Forest | file=%s target=%s", file_path, target_column)
     hp = {**DEFAULT_RF_PARAMS, **(params or {})}
 
-    X_train, X_test, y_train, y_test, feature_names, le = _load_and_split(file_path, target_column)
+    X_train, X_test, y_train, y_test, feature_names, le = _load_and_split(
+        file_path, target_column
+    )
 
     clf = RandomForestClassifier(**hp)
     clf.fit(X_train, y_train)
@@ -197,9 +248,7 @@ def train_random_forest(
     # Feature importance (top 20)
     importances = clf.feature_importances_
     top_idx = np.argsort(importances)[::-1][:20]
-    metrics["top_features"] = {
-        feature_names[i]: float(importances[i]) for i in top_idx
-    }
+    metrics["top_features"] = {feature_names[i]: float(importances[i]) for i in top_idx}
 
     logger.info("RF training complete | accuracy=%.4f", metrics["accuracy"])
     return TrainingResult(
@@ -218,7 +267,7 @@ DEFAULT_SVM_PARAMS: dict[str, Any] = {
     "C": 1.0,
     "kernel": "rbf",
     "gamma": "scale",
-    "probability": True,          # needed for predict_proba / ROC-AUC
+    "probability": True,  # needed for predict_proba / ROC-AUC
     "class_weight": "balanced",
     "random_state": 42,
 }
@@ -234,10 +283,12 @@ def train_svm(
 
     X_train, X_test, y_train, y_test, _, le = _load_and_split(file_path, target_column)
 
-    clf = Pipeline([
-        ("scaler", StandardScaler()),
-        ("model", SVC(**hp)),
-    ])
+    clf = Pipeline(
+        [
+            ("scaler", StandardScaler()),
+            ("model", SVC(**hp)),
+        ]
+    )
     clf.fit(X_train, y_train)
 
     y_pred = clf.predict(X_test)
@@ -262,7 +313,7 @@ DEFAULT_NN_PARAMS: dict[str, Any] = {
     "hidden_layer_sizes": (256, 128, 64),
     "activation": "relu",
     "solver": "adam",
-    "alpha": 1e-4,               # L2 regularisation
+    "alpha": 1e-4,  # L2 regularisation
     "batch_size": "auto",
     "learning_rate": "adaptive",
     "learning_rate_init": 1e-3,
@@ -279,15 +330,19 @@ def train_neural_network(
     target_column: str,
     params: dict[str, Any] | None = None,
 ) -> TrainingResult:
-    logger.info("Training Neural Network (MLP) | file=%s target=%s", file_path, target_column)
+    logger.info(
+        "Training Neural Network (MLP) | file=%s target=%s", file_path, target_column
+    )
     hp = {**DEFAULT_NN_PARAMS, **(params or {})}
 
     X_train, X_test, y_train, y_test, _, le = _load_and_split(file_path, target_column)
 
-    clf = Pipeline([
-        ("scaler", StandardScaler()),
-        ("model", MLPClassifier(**hp)),
-    ])
+    clf = Pipeline(
+        [
+            ("scaler", StandardScaler()),
+            ("model", MLPClassifier(**hp)),
+        ]
+    )
     clf.fit(X_train, y_train)
 
     y_pred = clf.predict(X_test)

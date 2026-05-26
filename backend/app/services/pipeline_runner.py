@@ -153,8 +153,18 @@ def _join_metadata(abund: pd.DataFrame, meta: pd.DataFrame) -> pd.DataFrame:
         )
         return merged
 
-    # Strategy 2: derive SubjectID from SampleID by stripping trailing -NNN timepoint
-    abund["_subject_key"] = abund[sample_col].str.replace(r"-\d+$", "", regex=True)
+    # Strategy 2: derive SubjectID from SampleID by extracting everything before
+    # the first -DIGITS segment.  This handles multi-segment IDs correctly:
+    #   ZOZOW1T-1010      → ZOZOW1T
+    #   ZOZOW1T-1022-1    → ZOZOW1T  (old regex gave ZOZOW1T-1022 — wrong)
+    #   ZOZOW1T-4021-1A   → ZOZOW1T  (old regex left this unchanged — wrong)
+    import re as _re
+
+    def _strip_to_subject(sid: str) -> str:
+        m = _re.match(r"^([A-Za-z0-9]+)-", str(sid))
+        return m.group(1) if m else sid
+
+    abund["_subject_key"] = abund[sample_col].apply(_strip_to_subject)
     derived_overlap = set(abund["_subject_key"]) & set(meta[subject_col])
     if len(derived_overlap) > 5:
         merged = abund.merge(
@@ -295,6 +305,132 @@ _TARGET_PRIORITY = [
 ]
 
 
+# Valid hyperparameter keys per supervised model type — any other keys are silently dropped
+# so that the frontend can send a merged hyperparameter object without crashing the trainer.
+_SUPERVISED_HP_KEYS: dict[str, set[str]] = {
+    "logistic_regression": {
+        "C",
+        "max_iter",
+        "solver",
+        "random_state",
+        "penalty",
+        "tol",
+    },
+    "random_forest": {
+        "n_estimators",
+        "max_depth",
+        "min_samples_split",
+        "min_samples_leaf",
+        "max_features",
+        "class_weight",
+        "random_state",
+        "n_jobs",
+    },
+    "svm": {
+        "C",
+        "kernel",
+        "gamma",
+        "probability",
+        "class_weight",
+        "random_state",
+        "tol",
+        "max_iter",
+    },
+    "neural_network": {
+        "hidden_layer_sizes",
+        "activation",
+        "solver",
+        "alpha",
+        "batch_size",
+        "learning_rate",
+        "learning_rate_init",
+        "max_iter",
+        "early_stopping",
+        "validation_fraction",
+        "n_iter_no_change",
+        "random_state",
+    },
+}
+
+
+def _filter_hp(model_type: str, hp: dict) -> dict:
+    """Return only the hyperparameter keys valid for *model_type*, with type sanitization."""
+    allowed = _SUPERVISED_HP_KEYS.get(model_type)
+    if allowed is None:
+        return hp  # unknown model — pass everything through
+    filtered = {k: v for k, v in hp.items() if k in allowed}
+    dropped = set(hp) - set(filtered)
+    if dropped:
+        logger.debug("Dropped invalid hp keys for %s: %s", model_type, dropped)
+
+    # --- Sanitize known parameters that have strict type requirements ---
+
+    # class_weight: must be "balanced", "balanced_subsample", dict, list, or None
+    # Frontend may send True/False booleans
+    if "class_weight" in filtered:
+        cw = filtered["class_weight"]
+        if cw is True:
+            filtered["class_weight"] = "balanced"
+        elif cw is False or cw == "" or cw == "none":
+            filtered["class_weight"] = None
+
+    # hidden_layer_sizes: must be a tuple of ints, not a list or string
+    if "hidden_layer_sizes" in filtered:
+        hls = filtered["hidden_layer_sizes"]
+        if isinstance(hls, list):
+            filtered["hidden_layer_sizes"] = tuple(int(x) for x in hls)
+        elif isinstance(hls, str):
+            try:
+                filtered["hidden_layer_sizes"] = tuple(
+                    int(x.strip()) for x in hls.split(",")
+                )
+            except ValueError:
+                filtered.pop("hidden_layer_sizes")
+
+    # n_estimators, max_iter, random_state, n_jobs: must be int
+    for int_key in (
+        "n_estimators",
+        "max_iter",
+        "random_state",
+        "n_jobs",
+        "n_iter_no_change",
+    ):
+        if int_key in filtered and filtered[int_key] is not None:
+            try:
+                filtered[int_key] = int(filtered[int_key])
+            except (TypeError, ValueError):
+                filtered.pop(int_key)
+
+    # C, alpha, tol, learning_rate_init, validation_fraction: must be float
+    for float_key in ("C", "alpha", "tol", "learning_rate_init", "validation_fraction"):
+        if float_key in filtered and filtered[float_key] is not None:
+            try:
+                filtered[float_key] = float(filtered[float_key])
+            except (TypeError, ValueError):
+                filtered.pop(float_key)
+
+    # probability (SVM): must be bool
+    if "probability" in filtered:
+        filtered["probability"] = bool(filtered["probability"])
+
+    # early_stopping: must be bool
+    if "early_stopping" in filtered:
+        filtered["early_stopping"] = bool(filtered["early_stopping"])
+
+    # max_depth: None means unlimited — convert "null", "none", 0 → None
+    if "max_depth" in filtered:
+        md = filtered["max_depth"]
+        if md in (None, "null", "none", "None", 0, "0"):
+            filtered["max_depth"] = None
+        else:
+            try:
+                filtered["max_depth"] = int(md)
+            except (TypeError, ValueError):
+                filtered["max_depth"] = None
+
+    return filtered
+
+
 def _run_supervised(
     tmp_path: str,
     model_type: str,
@@ -336,7 +472,9 @@ def _run_supervised(
     class_counts = df_clean[resolved].value_counts().to_dict()
     df_clean.to_csv(tmp_path, index=False)
 
-    result = run_supervised_training(model_type, tmp_path, resolved, hp or None)
+    result = run_supervised_training(
+        model_type, tmp_path, resolved, _filter_hp(model_type, hp) or None
+    )
     m = dict(result.metrics)
 
     # Attach extra context
@@ -350,27 +488,48 @@ def _run_supervised(
 
 
 def _resolve_target(df: pd.DataFrame, requested: str | None) -> str | None:
-    """Find the best usable categorical target column."""
-    # Try requested first
+    """Find the best usable categorical target column.
+
+    Accepts both object-dtype columns (strings) and low-cardinality integer
+    columns (e.g. IR_IS_classification stored as 0/1 after a CSV round-trip).
+    """
+
+    def _is_valid_target(series: pd.Series) -> bool:
+        n_unique = series.nunique(dropna=True)
+        if n_unique < 2:
+            return False
+        # String / object columns
+        if series.dtype == object:
+            return True
+        # Integer columns with ≤ 10 distinct values (low-cardinality categoricals)
+        if pd.api.types.is_integer_dtype(series) and n_unique <= 10:
+            return True
+        return False
+
+    # 1. Try the explicitly requested column first
     if requested and requested in df.columns:
-        col = df[requested]
-        if col.dtype == object and col.nunique(dropna=True) >= 2:
+        if _is_valid_target(df[requested]):
             return requested
 
-    # Try priority list
+    # 2. Walk the priority list
     for c in _TARGET_PRIORITY:
-        if (
-            c in df.columns
-            and df[c].dtype == object
-            and df[c].nunique(dropna=True) >= 2
-        ):
+        if c in df.columns and _is_valid_target(df[c]):
             logger.info("Supervised: using target column '%s'", c)
             return c
 
-    # Any object column with 2-10 classes
+    # 3. Any object column with 2–10 classes
     for c in df.columns:
         if df[c].dtype == object and 2 <= df[c].nunique(dropna=True) <= 10:
             logger.info("Supervised: fallback target column '%s'", c)
+            return c
+
+    # 4. Any low-cardinality integer column
+    for c in df.columns:
+        if (
+            pd.api.types.is_integer_dtype(df[c])
+            and 2 <= df[c].nunique(dropna=True) <= 10
+        ):
+            logger.info("Supervised: integer fallback target column '%s'", c)
             return c
 
     return None
