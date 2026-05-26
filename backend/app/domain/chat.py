@@ -2,8 +2,17 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class ChatRequest(BaseModel):
-    experiment_id: int = Field(..., gt=0, description="ID of the experiment to query")
-    prompt: str = Field(..., min_length=1, max_length=2000, description="User question about the experiment")
+    experiment_id: int | None = Field(
+        default=None,
+        gt=0,
+        description="Optional ID of the experiment to query",
+    )
+    prompt: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=2000,
+        description="Optional user question about the experiment",
+    )
 
 
 class ChatResponse(BaseModel):

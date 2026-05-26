@@ -93,17 +93,41 @@ def get_mock_experiment_context(experiment_id: int) -> tuple[int, int, dict[str,
     return experiment_id, mock_pipeline_id, context
 
 
-async def fetch_experiment_context(session: AsyncSession, experiment_id: int) -> tuple[int, int, dict[str, Any]]:
+def get_general_chat_context() -> tuple[int, int, dict[str, Any]]:
+    """
+    Build a neutral context when the client does not provide an experiment ID.
+
+    Returns:
+        Tuple of (experiment_id, pipeline_id, context)
+    """
+    context = {
+        "experiment_id": 0,
+        "experiment_type": "general chat",
+        "pipeline_id": 0,
+        "pipeline_name": "No experiment selected",
+        "model_used": "general assistant",
+        "hyperparameters": {},
+        "evaluation_results": None,
+        "preprocessing_operations": [],
+    }
+    return 0, 0, context
+
+
+async def fetch_experiment_context(session: AsyncSession, experiment_id: int | None) -> tuple[int, int, dict[str, Any]]:
     """
     Fetch an experiment with its associated pipeline and build a context dictionary.
     
     Args:
         session: AsyncSession for database queries
-        experiment_id: ID of the experiment to fetch
+        experiment_id: Optional ID of the experiment to fetch
     
     Returns:
         Tuple of (experiment_id, pipeline_id, context dict with pipeline data)
     """
+    if experiment_id is None:
+        logger.info("No experiment ID supplied. Using general chat context.")
+        return get_general_chat_context()
+
     stmt = (
         select(Experiment)
         .where(Experiment.id == experiment_id)
@@ -174,14 +198,26 @@ def build_llm_prompt(context: dict[str, Any], user_prompt: str) -> str:
     else:
         hyperparams_str = "No hyperparameters specified"
     
-    system_prompt = f"""You are an expert data scientist specializing in microbiome research and machine learning.
-You have been provided with details about an experiment run, including the preprocessing pipeline and final evaluation metrics.
+    has_experiment_context = context.get("experiment_id") not in (None, 0)
+    context_intro = (
+        "You have been provided with details about an experiment run, including the preprocessing pipeline and final evaluation metrics."
+        if has_experiment_context
+        else "No experiment was selected, so answer the user's question using general microbiome and machine learning expertise."
+    )
+    task_intro = (
+        "Your task is to answer questions about this experiment with scientific rigor and clarity."
+        if has_experiment_context
+        else "Your task is to answer the user's question clearly and helpfully, and ask for an experiment ID if specific run details are required."
+    )
 
-Your task is to answer questions about this experiment with scientific rigor and clarity.
+    system_prompt = f"""You are an expert data scientist specializing in microbiome research and machine learning.
+{context_intro}
+
+{task_intro}
 
 === EXPERIMENT CONTEXT ===
 
-Experiment ID: {context['experiment_id']}
+Experiment ID: {context['experiment_id'] if has_experiment_context else 'not provided'}
 Experiment Type: {context['experiment_type']}
 Pipeline ID: {context['pipeline_id']}
 Pipeline Name: {context['pipeline_name']}
@@ -199,7 +235,7 @@ Evaluation Results:
 
 === END CONTEXT ===
 
-Please use the preprocessing operations and evaluation results above to answer the user's question.
+Please use the preprocessing operations and evaluation results above when they are available to answer the user's question.
 Be specific, reference concrete metrics when available, and explain your reasoning scientifically."""
     
     return f"{system_prompt}\n\n---\n\nUser Question: {user_prompt}"
@@ -306,6 +342,12 @@ def build_fallback_answer(context: dict[str, Any], user_prompt: str) -> str:
 
     ops = context.get("preprocessing_operations", [])
     op_summary = ", ".join(op.get("operation", "unknown") for op in ops) if ops else "no operations listed"
+    if context.get("experiment_id") in (None, 0):
+        return (
+            "LLM provider is temporarily unavailable, so this is a local fallback summary. "
+            "No experiment was selected, so I can only provide a general answer. "
+            f"Question received: {user_prompt}."
+        )
 
     return (
         "LLM provider is temporarily unavailable, so this is a local fallback summary. "
@@ -331,21 +373,23 @@ async def answer_experiment_question(
     Raises:
         ExperimentNotFoundError: If experiment not found
     """
-    # Fetch experiment context (real if found, mock if not)
+    user_prompt = (request.prompt or "Give me a concise summary of the available experiment context.").strip()
+
+    # Fetch experiment context (real if found, mock if not, or general if omitted)
     experiment_id, pipeline_id, context = await fetch_experiment_context(session, request.experiment_id)
     
     # Build full prompt with context
-    full_prompt = build_llm_prompt(context, request.prompt)
+    full_prompt = build_llm_prompt(context, user_prompt)
     
     # Query LLM with graceful fallback to avoid hard 500s on provider errors
     try:
         answer = await query_llm(full_prompt)
     except GeminiQuotaExceededError:
         logger.warning("Gemini quota exhausted; returning local fallback answer instead.")
-        answer = build_fallback_answer(context, request.prompt)
+        answer = build_fallback_answer(context, user_prompt)
     except Exception:
         logger.exception("Falling back to local answer because Gemini request failed")
-        answer = build_fallback_answer(context, request.prompt)
+        answer = build_fallback_answer(context, user_prompt)
     
     # Return response
     return ChatResponse(
