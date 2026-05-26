@@ -145,6 +145,28 @@ export async function fetchExperiment(id: number): Promise<ExperimentItem> {
   return handleResponse<ExperimentItem>(res);
 }
 
+// ─── Chat ───────────────────────────────────────────────────────────────────
+
+export type ChatRequest = {
+  experiment_id?: number | null;
+  prompt?: string | null;
+};
+
+export type ChatResponse = {
+  answer: string;
+  experiment_id: number;
+  pipeline_id?: number;
+};
+
+export async function chatAboutExperiment(req: ChatRequest): Promise<ChatResponse> {
+  const res = await fetch(`${BASE}/chat/experiment`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(req),
+  });
+  return handleResponse<ChatResponse>(res);
+}
+
 // ─── AI Models ────────────────────────────────────────────────────────────────
 
 export type ModelInfo = {

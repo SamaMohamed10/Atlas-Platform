@@ -8,6 +8,7 @@ import {
   FlaskConical, Plus, Minus, CheckCircle, Clock, AlertCircle, Search, RefreshCw, Loader2,
 } from 'lucide-react';
 import { getState, loadExperiments, useAppStore } from '../store/appStore';
+import { chatAboutExperiment } from '../services/api';
 import type { ExperimentItem } from '../services/api';
 
 type ExperimentVisibility = 'user' | 'public';
@@ -29,6 +30,13 @@ type ExperimentCard = {
   description: string;
   tags: string[];
   templateLabel?: string;
+};
+
+type ChatMessage = {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  experimentId?: number | null;
 };
 
 function fmtDateShort(iso: string) {
@@ -145,6 +153,10 @@ export function Experiments() {
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
   const [savedTemplates, setSavedTemplates] = useState<string[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
 
   useEffect(() => { void loadExperiments(); }, []);
 
@@ -195,12 +207,62 @@ export function Experiments() {
     return attachedIds.map(id => map.get(id)).filter(Boolean) as ExperimentCard[];
   }, [attachedIds, publicExperiments, userExperiments]);
 
+  const activeExperiment = useMemo(() => {
+    for (const exp of attachedExperiments) {
+      if (exp.visibility !== 'user') continue;
+      const id = Number(exp.id);
+      if (Number.isFinite(id) && id > 0) return { id, name: exp.name };
+    }
+    return null;
+  }, [attachedExperiments]);
+
   const toggleAttach = (id: string) => {
     setAttachedIds(prev => (prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]));
   };
 
   const toggleSave = (id: string) => {
     setSavedTemplates(prev => (prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]));
+  };
+
+  const makeMessageId = () => `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
+  const handleChatSend = async () => {
+    const prompt = chatInput.trim();
+    if (!prompt || chatBusy) return;
+
+    setChatError(null);
+    const experimentId = activeExperiment?.id ?? null;
+    setChatMessages(prev => ([
+      ...prev,
+      {
+        id: makeMessageId(),
+        role: 'user',
+        content: prompt,
+        experimentId,
+      },
+    ]));
+    setChatInput('');
+    setChatBusy(true);
+
+    try {
+      const response = await chatAboutExperiment({
+        experiment_id: experimentId ?? undefined,
+        prompt,
+      });
+      setChatMessages(prev => ([
+        ...prev,
+        {
+          id: makeMessageId(),
+          role: 'assistant',
+          content: response.answer,
+          experimentId: response.experiment_id,
+        },
+      ]));
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Chat request failed.');
+    } finally {
+      setChatBusy(false);
+    }
   };
 
   const handleRefresh = async () => {
@@ -466,8 +528,8 @@ export function Experiments() {
             <Card className="p-5 space-y-4">
               <div className="flex items-start justify-between">
                 <div>
-                  <h4 className="text-sm font-semibold text-slate-200">Atlas Copilot (Mock)</h4>
-                  <p className="text-xs text-slate-600">Attach experiments to ask questions or run actions.</p>
+                  <h4 className="text-sm font-semibold text-slate-200">Atlas Copilot</h4>
+                  <p className="text-xs text-slate-600">Ask questions about attached experiments or general trends.</p>
                 </div>
                 <Badge variant="muted">Beta</Badge>
               </div>
@@ -494,19 +556,65 @@ export function Experiments() {
                 ))}
               </div>
               <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
-                <div className="text-xs text-slate-500">Atlas Copilot</div>
-                <div className="text-xs text-slate-300 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2">
-                  I can summarize attached experiments, compare runs, or draft a pipeline preset.
+                <div className="flex items-center justify-between text-xs text-slate-500">
+                  <span>Atlas Copilot</span>
+                  <span className="text-[10px] text-slate-600">
+                    {activeExperiment ? `Context: ${activeExperiment.name}` : 'General context'}
+                  </span>
                 </div>
-                <div className="text-xs text-slate-600">Try: “Compare ARI across attached experiments.”</div>
+                {chatMessages.length === 0 ? (
+                  <>
+                    <div className="text-xs text-slate-300 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2">
+                      I can summarize attached experiments, compare runs, or draft a pipeline preset.
+                    </div>
+                    <div className="text-xs text-slate-600">Try: “Compare ARI across attached experiments.”</div>
+                  </>
+                ) : (
+                  <div className="space-y-2 max-h-56 overflow-auto pr-1">
+                    {chatMessages.map(message => (
+                      <div
+                        key={message.id}
+                        className={
+                          message.role === 'user'
+                            ? 'text-xs text-cyan-100 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-3 py-2'
+                            : 'text-xs text-slate-200 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2'
+                        }
+                      >
+                        {message.content}
+                      </div>
+                    ))}
+                    {chatBusy && (
+                      <div className="flex items-center gap-2 text-xs text-slate-500">
+                        <Loader2 size={12} className="animate-spin" />
+                        Thinking...
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="space-y-2">
+                {chatError && (
+                  <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 flex items-center gap-2">
+                    <AlertCircle size={12} className="shrink-0" />
+                    {chatError}
+                  </div>
+                )}
                 <textarea
                   rows={3}
+                  value={chatInput}
+                  onChange={event => setChatInput(event.target.value)}
                   placeholder="Ask Atlas Copilot about the attached experiments..."
                   className="w-full resize-none bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
                 />
-                <Button variant="primary" size="sm">Send</Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleChatSend}
+                  disabled={chatBusy || chatInput.trim().length === 0}
+                  icon={chatBusy ? <Loader2 size={12} className="animate-spin" /> : undefined}
+                >
+                  {chatBusy ? 'Sending' : 'Send'}
+                </Button>
               </div>
             </Card>
           </div>
