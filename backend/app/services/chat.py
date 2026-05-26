@@ -23,6 +23,17 @@ class GeminiQuotaExceededError(RuntimeError):
     pass
 
 
+def _unique_positive_ints(values: list[int] | None) -> list[int]:
+    seen: set[int] = set()
+    normalized: list[int] = []
+    for value in values or []:
+        if not isinstance(value, int) or value <= 0 or value in seen:
+            continue
+        seen.add(value)
+        normalized.append(value)
+    return normalized
+
+
 def get_mock_pipeline_operations(pipeline_id: int) -> list[dict[str, Any]]:
     """
     Temporary mock function that returns a fake queue of pre-processing operations.
@@ -113,34 +124,7 @@ def get_general_chat_context() -> tuple[int, int, dict[str, Any]]:
     return 0, 0, context
 
 
-async def fetch_experiment_context(session: AsyncSession, experiment_id: int | None) -> tuple[int, int, dict[str, Any]]:
-    """
-    Fetch an experiment with its associated pipeline and build a context dictionary.
-    
-    Args:
-        session: AsyncSession for database queries
-        experiment_id: Optional ID of the experiment to fetch
-    
-    Returns:
-        Tuple of (experiment_id, pipeline_id, context dict with pipeline data)
-    """
-    if experiment_id is None:
-        logger.info("No experiment ID supplied. Using general chat context.")
-        return get_general_chat_context()
-
-    stmt = (
-        select(Experiment)
-        .where(Experiment.id == experiment_id)
-        .options(joinedload(Experiment.pipeline))
-    )
-    result = await session.execute(stmt)
-    experiment = result.unique().scalar_one_or_none()
-    
-    if experiment is None:
-        logger.warning(f"Experiment {experiment_id} not found. Using mock experiment context.")
-        return get_mock_experiment_context(experiment_id)
-    
-    # Build context payload
+def _experiment_context_payload(experiment: Experiment) -> dict[str, Any]:
     context = {
         "experiment_id": experiment.id,
         "experiment_type": experiment.results_type,
@@ -149,21 +133,136 @@ async def fetch_experiment_context(session: AsyncSession, experiment_id: int | N
         "model_used": experiment.pipeline.model_used or "not specified",
         "hyperparameters": experiment.pipeline.hyper_parameters or {},
     }
-    
-    # Parse results as JSON if available
+
     if experiment.results:
         try:
             context["evaluation_results"] = json.loads(experiment.results)
         except json.JSONDecodeError:
-            logger.warning(f"Could not parse results JSON for experiment {experiment_id}")
+            logger.warning("Could not parse results JSON for experiment %s", experiment.id)
             context["evaluation_results"] = experiment.results
     else:
         context["evaluation_results"] = None
-    
-    # Get mock pipeline operations (until full Pipeline data is available)
+
     context["preprocessing_operations"] = get_mock_pipeline_operations(experiment.pipeline_id)
-    
-    return experiment.id, experiment.pipeline_id, context
+    return context
+
+
+def _render_preprocessing_ops(operations: list[dict[str, Any]]) -> str:
+    if not operations:
+        return "No preprocessing operations available"
+
+    lines: list[str] = []
+    for index, op in enumerate(operations, 1):
+        lines.append(f"{index}. {op['operation']}: {op['description']}")
+        if op.get("parameters"):
+            lines.append(f"   Parameters: {json.dumps(op['parameters'], indent=4)}")
+    return "\n".join(lines)
+
+
+def _render_evaluation_results(evaluation_results: Any) -> str:
+    if not evaluation_results:
+        return "No evaluation results available"
+    if isinstance(evaluation_results, dict):
+        return json.dumps(evaluation_results, indent=2)
+    return str(evaluation_results)
+
+
+def _render_hyperparameters(hyperparameters: Any) -> str:
+    if not hyperparameters:
+        return "No hyperparameters specified"
+    return json.dumps(hyperparameters, indent=2)
+
+
+def _build_comparison_table(experiment_contexts: list[dict[str, Any]]) -> str:
+    if len(experiment_contexts) <= 1:
+        return ""
+
+    metric_keys = ["accuracy", "f1_weighted", "roc_auc", "ari", "nmi", "silhouette"]
+    lines = [
+        "Experiment | Status | Model | Pipeline | " + " | ".join(metric_keys),
+        "--- | --- | --- | --- | " + " | ".join("---" for _ in metric_keys),
+    ]
+
+    for context in experiment_contexts:
+        evaluation_results = context.get("evaluation_results")
+        metrics = evaluation_results.get("metrics", {}) if isinstance(evaluation_results, dict) else {}
+        status = evaluation_results.get("status", "unknown") if isinstance(evaluation_results, dict) else "unknown"
+        row = [
+            f"#{context.get('experiment_id', 'n/a')}",
+            str(status),
+            str(context.get("model_used", "not specified")),
+            str(context.get("pipeline_name", "not specified")),
+        ]
+        for metric_key in metric_keys:
+            value = metrics.get(metric_key)
+            row.append("--" if value is None else str(value))
+        lines.append(" | ".join(row))
+
+    return "\n".join(lines)
+
+
+async def fetch_experiment_context(session: AsyncSession, experiment_ids: list[int] | None) -> tuple[list[int], list[int], dict[str, Any]]:
+    """
+    Fetch one or more experiments with their associated pipelines and build a context dictionary.
+
+    Args:
+        session: AsyncSession for database queries
+        experiment_ids: Optional IDs of the experiments to fetch
+
+    Returns:
+        Tuple of (experiment_ids, pipeline_ids, context dict with pipeline data)
+    """
+    normalized_experiment_ids = _unique_positive_ints(experiment_ids)
+    if not normalized_experiment_ids:
+        logger.info("No experiment ID supplied. Using general chat context.")
+        return [0], [0], get_general_chat_context()[2]
+
+    stmt = (
+        select(Experiment)
+        .where(Experiment.id.in_(normalized_experiment_ids))
+        .options(joinedload(Experiment.pipeline))
+    )
+    result = await session.execute(stmt)
+    experiments = result.unique().scalars().all()
+    experiments_by_id = {experiment.id: experiment for experiment in experiments}
+
+    experiment_contexts: list[dict[str, Any]] = []
+    experiment_id_list: list[int] = []
+    pipeline_id_list: list[int] = []
+    missing_experiment_ids: list[int] = []
+
+    for experiment_id in normalized_experiment_ids:
+        experiment = experiments_by_id.get(experiment_id)
+        if experiment is None:
+            missing_experiment_ids.append(experiment_id)
+            experiment_id_list.append(experiment_id)
+            pipeline_id_list.append(0)
+            _, _, mock_context = get_mock_experiment_context(experiment_id)
+            experiment_contexts.append(mock_context)
+            continue
+
+        experiment_id_list.append(experiment.id)
+        pipeline_id_list.append(experiment.pipeline_id)
+        experiment_contexts.append(_experiment_context_payload(experiment))
+
+    context = {
+        "comparison_mode": len(experiment_contexts) > 1,
+        "experiment_count": len(experiment_contexts),
+        "requested_experiment_ids": normalized_experiment_ids,
+        "missing_experiment_ids": missing_experiment_ids,
+        "experiments": experiment_contexts,
+        "experiment_id": experiment_contexts[0]["experiment_id"],
+        "experiment_type": experiment_contexts[0]["experiment_type"],
+        "pipeline_id": experiment_contexts[0]["pipeline_id"],
+        "pipeline_name": experiment_contexts[0]["pipeline_name"],
+        "model_used": experiment_contexts[0]["model_used"],
+        "hyperparameters": experiment_contexts[0]["hyperparameters"],
+        "evaluation_results": experiment_contexts[0]["evaluation_results"],
+        "preprocessing_operations": experiment_contexts[0]["preprocessing_operations"],
+        "comparison_table": _build_comparison_table(experiment_contexts),
+    }
+
+    return experiment_id_list, pipeline_id_list, context
 
 
 def build_llm_prompt(context: dict[str, Any], user_prompt: str) -> str:
@@ -177,38 +276,44 @@ def build_llm_prompt(context: dict[str, Any], user_prompt: str) -> str:
     Returns:
         Formatted prompt string for the LLM
     """
-    preprocessing_ops_str = ""
-    for i, op in enumerate(context.get("preprocessing_operations", []), 1):
-        preprocessing_ops_str += f"\n{i}. {op['operation']}: {op['description']}"
-        if op.get("parameters"):
-            preprocessing_ops_str += f"\n   Parameters: {json.dumps(op['parameters'], indent=4)}"
-    
-    evaluation_results_str = ""
-    if context.get("evaluation_results"):
-        if isinstance(context["evaluation_results"], dict):
-            evaluation_results_str = json.dumps(context["evaluation_results"], indent=2)
-        else:
-            evaluation_results_str = str(context["evaluation_results"])
-    else:
-        evaluation_results_str = "No evaluation results available"
-    
-    hyperparams_str = ""
-    if context.get("hyperparameters"):
-        hyperparams_str = json.dumps(context["hyperparameters"], indent=2)
-    else:
-        hyperparams_str = "No hyperparameters specified"
-    
-    has_experiment_context = context.get("experiment_id") not in (None, 0)
+    experiments = context.get("experiments") if isinstance(context.get("experiments"), list) else []
+    is_comparison = len(experiments) > 1
+    has_single_experiment = context.get("experiment_id") not in (None, 0) and not is_comparison
+
     context_intro = (
-        "You have been provided with details about an experiment run, including the preprocessing pipeline and final evaluation metrics."
-        if has_experiment_context
+        "You have been provided with details about multiple experiment runs, including preprocessing pipelines and final evaluation metrics."
+        if is_comparison
+        else "You have been provided with details about an experiment run, including the preprocessing pipeline and final evaluation metrics."
+        if has_single_experiment
         else "No experiment was selected, so answer the user's question using general microbiome and machine learning expertise."
     )
     task_intro = (
-        "Your task is to answer questions about this experiment with scientific rigor and clarity."
-        if has_experiment_context
+        "Your task is to compare the supplied experiments, highlight meaningful differences, and answer with scientific rigor and clarity."
+        if is_comparison
+        else "Your task is to answer questions about this experiment with scientific rigor and clarity."
+        if has_single_experiment
         else "Your task is to answer the user's question clearly and helpfully, and ask for an experiment ID if specific run details are required."
     )
+
+    experiment_sections: list[str] = []
+    if is_comparison:
+        for item in experiments:
+            experiment_sections.append(
+                f"""Experiment ID: {item.get('experiment_id', 'not provided')}
+Experiment Type: {item.get('experiment_type', 'unknown')}
+Pipeline ID: {item.get('pipeline_id', 'not provided')}
+Pipeline Name: {item.get('pipeline_name', 'not provided')}
+Model Used: {item.get('model_used', 'not specified')}
+
+Hyperparameters:
+{_render_hyperparameters(item.get('hyperparameters'))}
+
+Preprocessing Pipeline:
+{_render_preprocessing_ops(item.get('preprocessing_operations', []))}
+
+Evaluation Results:
+{_render_evaluation_results(item.get('evaluation_results'))}"""
+            )
 
     system_prompt = f"""You are an expert data scientist specializing in microbiome research and machine learning.
 {context_intro}
@@ -217,7 +322,9 @@ def build_llm_prompt(context: dict[str, Any], user_prompt: str) -> str:
 
 === EXPERIMENT CONTEXT ===
 
-Experiment ID: {context['experiment_id'] if has_experiment_context else 'not provided'}
+Requested Experiment IDs: {context.get('requested_experiment_ids', [context['experiment_id']]) if has_single_experiment or is_comparison else 'not provided'}
+Experiment Count: {context.get('experiment_count', 1) if has_single_experiment or is_comparison else '0'}
+Experiment ID: {context['experiment_id'] if has_single_experiment else 'not provided'}
 Experiment Type: {context['experiment_type']}
 Pipeline ID: {context['pipeline_id']}
 Pipeline Name: {context['pipeline_name']}
@@ -225,19 +332,26 @@ Pipeline Name: {context['pipeline_name']}
 Model Used: {context['model_used']}
 
 Hyperparameters:
-{hyperparams_str}
+{_render_hyperparameters(context.get('hyperparameters'))}
 
 Preprocessing Pipeline (Operations Queue):
-{preprocessing_ops_str}
+{_render_preprocessing_ops(context.get('preprocessing_operations', []))}
 
 Evaluation Results:
-{evaluation_results_str}
+{_render_evaluation_results(context.get('evaluation_results'))}
+
+Comparison Table:
+{context.get('comparison_table') or 'No comparison table available'}
+
+Multiple Experiment Details:
+{chr(10).join(experiment_sections) if experiment_sections else 'Not a multi-experiment request'}
 
 === END CONTEXT ===
 
 Please use the preprocessing operations and evaluation results above when they are available to answer the user's question.
+If multiple experiments are supplied, compare them directly and call out the strongest and weakest runs where the evidence supports it.
 Be specific, reference concrete metrics when available, and explain your reasoning scientifically."""
-    
+
     return f"{system_prompt}\n\n---\n\nUser Question: {user_prompt}"
 
 
@@ -342,6 +456,13 @@ def build_fallback_answer(context: dict[str, Any], user_prompt: str) -> str:
 
     ops = context.get("preprocessing_operations", [])
     op_summary = ", ".join(op.get("operation", "unknown") for op in ops) if ops else "no operations listed"
+    if context.get("comparison_mode") or len(context.get("experiments", [])) > 1:
+        experiment_count = len(context.get("experiments", []))
+        return (
+            "LLM provider is temporarily unavailable, so this is a local fallback summary. "
+            f"{experiment_count} experiments were supplied for comparison. "
+            f"Question received: {user_prompt}."
+        )
     if context.get("experiment_id") in (None, 0):
         return (
             "LLM provider is temporarily unavailable, so this is a local fallback summary. "
@@ -365,7 +486,7 @@ async def answer_experiment_question(
     
     Args:
         session: AsyncSession for database queries
-        request: ChatRequest containing experiment_id and user prompt
+        request: ChatRequest containing experiment_id(s) and user prompt
     
     Returns:
         ChatResponse with LLM answer
@@ -374,9 +495,12 @@ async def answer_experiment_question(
         ExperimentNotFoundError: If experiment not found
     """
     user_prompt = (request.prompt or "Give me a concise summary of the available experiment context.").strip()
+    requested_experiment_ids = _unique_positive_ints(request.experiment_ids)
+    if not requested_experiment_ids and request.experiment_id is not None:
+        requested_experiment_ids = [request.experiment_id]
 
     # Fetch experiment context (real if found, mock if not, or general if omitted)
-    experiment_id, pipeline_id, context = await fetch_experiment_context(session, request.experiment_id)
+    experiment_ids, pipeline_ids, context = await fetch_experiment_context(session, requested_experiment_ids)
     
     # Build full prompt with context
     full_prompt = build_llm_prompt(context, user_prompt)
@@ -394,6 +518,8 @@ async def answer_experiment_question(
     # Return response
     return ChatResponse(
         answer=answer,
-        experiment_id=experiment_id,
-        pipeline_id=pipeline_id,
+        experiment_id=experiment_ids[0] if experiment_ids else 0,
+        pipeline_id=pipeline_ids[0] if pipeline_ids else 0,
+        experiment_ids=experiment_ids,
+        pipeline_ids=pipeline_ids,
     )
