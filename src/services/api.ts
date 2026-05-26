@@ -149,6 +149,7 @@ export async function fetchExperiment(id: number): Promise<ExperimentItem> {
 
 export type ChatRequest = {
   experiment_id?: number | null;
+  experiment_ids?: number[] | null;
   prompt?: string | null;
 };
 
@@ -156,6 +157,8 @@ export type ChatResponse = {
   answer: string;
   experiment_id: number;
   pipeline_id?: number;
+  experiment_ids?: number[];
+  pipeline_ids?: number[];
 };
 
 export async function chatAboutExperiment(req: ChatRequest): Promise<ChatResponse> {

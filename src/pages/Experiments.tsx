@@ -208,14 +208,17 @@ export function Experiments() {
     return attachedIds.map(id => map.get(id)).filter(Boolean) as ExperimentCard[];
   }, [attachedIds, publicExperiments, userExperiments]);
 
-  const activeExperiment = useMemo(() => {
-    for (const exp of attachedExperiments) {
-      if (exp.visibility !== 'user') continue;
-      const id = Number(exp.id);
-      if (Number.isFinite(id) && id > 0) return { id, name: exp.name };
-    }
-    return null;
-  }, [attachedExperiments]);
+  const attachedUserExperiments = useMemo(
+    () => attachedExperiments.filter(exp => exp.visibility === 'user' && /^\d+$/.test(exp.id)),
+    [attachedExperiments]
+  );
+
+  const attachedUserIds = useMemo(
+    () => attachedUserExperiments
+      .map(exp => Number(exp.id))
+      .filter(id => Number.isFinite(id) && id > 0),
+    [attachedUserExperiments]
+  );
 
   const toggleAttach = (id: string) => {
     setAttachedIds(prev => (prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]));
@@ -232,14 +235,13 @@ export function Experiments() {
     if (!prompt || chatBusy) return;
 
     setChatError(null);
-    const experimentId = activeExperiment?.id ?? null;
     setChatMessages(prev => ([
       ...prev,
       {
         id: makeMessageId(),
         role: 'user',
         content: prompt,
-        experimentId,
+        experimentId: attachedUserIds.length > 0 ? attachedUserIds[0] : null,
       },
     ]));
     setChatInput('');
@@ -247,7 +249,7 @@ export function Experiments() {
 
     try {
       const response = await chatAboutExperiment({
-        experiment_id: experimentId ?? undefined,
+        experiment_ids: attachedUserIds,
         prompt,
       });
       setChatMessages(prev => ([
@@ -573,7 +575,11 @@ export function Experiments() {
                   <div className="flex items-center justify-between text-xs text-slate-500">
                     <span>Atlas Copilot</span>
                     <span className="text-[10px] text-slate-600">
-                      {activeExperiment ? `Context: ${activeExperiment.name}` : 'General context'}
+                      {attachedUserExperiments.length === 0
+                        ? 'General context'
+                        : attachedUserExperiments.length === 1
+                          ? `Context: ${attachedUserExperiments[0].name}`
+                          : `Context: ${attachedUserExperiments.length} experiments`}
                     </span>
                   </div>
                   {chatMessages.length === 0 ? (
@@ -679,7 +685,11 @@ export function Experiments() {
                   <div className="flex items-center justify-between text-xs text-slate-500">
                     <span>Atlas Copilot</span>
                     <span className="text-[10px] text-slate-600">
-                      {activeExperiment ? `Context: ${activeExperiment.name}` : 'General context'}
+                      {attachedUserExperiments.length === 0
+                        ? 'General context'
+                        : attachedUserExperiments.length === 1
+                          ? `Context: ${attachedUserExperiments[0].name}`
+                          : `Context: ${attachedUserExperiments.length} experiments`}
                     </span>
                   </div>
                   {chatMessages.length === 0 ? (
