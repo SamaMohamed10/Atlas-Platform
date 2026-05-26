@@ -63,12 +63,12 @@ const models: ModelConfig[] = [
     color: 'blue',
     description: 'Discover unknown microbiome community types (enterotypes / dysbiosis states) without predefined labels using contrastive self-supervised learning.',
     useCases: ['Enterotype discovery', 'Dysbiosis state identification', 'Longitudinal trajectory clustering'],
-    badge: 'SimCLR · BYOL · K-Means',
+    badge: 'SimCLR · TS-TCC · CDCC',
     params: [
       { key: 'n_clusters', label: 'Number of Clusters (k)', type: 'slider', min: 2, max: 15, step: 1, default: 4 },
       { key: 'embedding_dim', label: 'Embedding Dimension', type: 'slider', min: 16, max: 256, step: 16, default: 64 },
       { key: 'temperature', label: 'Contrastive Temperature (×100)', type: 'slider', min: 5, max: 50, step: 5, unit: '', default: 10 },
-      { key: 'backbone', label: 'Backbone', type: 'select', options: ['SimCLR', 'BYOL', 'MoCo v3', 'VICReg'], default: 'SimCLR' },
+      { key: 'backbone', label: 'Backbone', type: 'select', options: ['SimCLR', 'BYOL', 'TS2Vec', 'TS-TCC', 'CDCC', 'CPC'], default: 'SimCLR' },
     ],
   },
   {

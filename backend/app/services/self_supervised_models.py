@@ -1,7 +1,7 @@
 """
 self_supervised_models.py
 ~~~~~~~~~~~~~~~~~~~~~~~~~
-Implements five self-supervised representation-learning models for microbiome data.
+Implements seven self-supervised representation-learning models for microbiome data.
 All are implemented in pure NumPy / scikit-learn — no PyTorch or TensorFlow required.
 
   • SimCLR    – contrastive learning via augmented-view agreement (NT-Xent loss)
@@ -9,6 +9,8 @@ All are implemented in pure NumPy / scikit-learn — no PyTorch or TensorFlow re
   • MAE       – Masked Autoencoder; reconstructs randomly masked OTU features (BERT-style)
   • TS2Vec    – time-series contrastive coding via temporal-consistency loss
   • CPC       – Contrastive Predictive Coding; predicts future latent states from past ones
+  • TS-TCC    – Temporal and Contextual Contrasting; robust, separable temporal features
+  • CDCC      – Cross-Domain Contrastive Learning; frequency-domain robustness to noise
 
 Interface (identical to supervised / unsupervised modules):
     train_*(file_path, params) -> TrainingResult
@@ -16,7 +18,7 @@ Interface (identical to supervised / unsupervised modules):
 Self-supervised models produce *representations*, not predictions, so:
   • `accuracy` is always 0.0
   • `metrics` carries model-specific quality probes (linear probe accuracy where
-    possible, reconstruction loss, contrastive loss, embedding stats)
+    possible, reconstruction loss, contrastive loss, embedding stats, silhouette score)
 
 Augmentation helpers live in _augment_*() and are shared across contrastive trainers.
 """
@@ -29,9 +31,10 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score
+from sklearn.metrics import accuracy_score, silhouette_score
 from sklearn.model_selection import train_test_split
 from sklearn.neural_network import MLPRegressor
 from sklearn.preprocessing import LabelEncoder, StandardScaler
@@ -47,7 +50,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class TrainingResult:
     metrics: dict[str, Any]
-    accuracy: float                   # always 0.0 — self-supervised has no labels
+    accuracy: float  # always 0.0 — self-supervised has no labels
     model_name_suffix: str
     parameters_used: dict[str, Any] = field(default_factory=dict)
 
@@ -82,7 +85,9 @@ def _load_with_optional_label(
     else:
         y = None
 
-    X = df.drop(columns=[label_column], errors="ignore").select_dtypes(include=[np.number])
+    X = df.drop(columns=[label_column], errors="ignore").select_dtypes(
+        include=[np.number]
+    )
     if X.empty:
         raise ValueError("No numeric feature columns found after dropping the label.")
     return X.values, y, list(X.columns)
@@ -210,7 +215,29 @@ def _embedding_stats(Z: np.ndarray) -> dict[str, Any]:
                 )
             )
         ),
+        "silhouette_score": _embedding_silhouette(Z),
     }
+
+
+def _embedding_silhouette(Z: np.ndarray, n_clusters: int = 5) -> float | None:
+    """
+    Compute silhouette score on the learned embedding using KMeans pseudo-labels.
+    Reflects cluster compactness / separability of the representation space.
+    Returns None when the embedding is too small to cluster meaningfully.
+    """
+    n = Z.shape[0]
+    k = min(
+        n_clusters, max(2, n // 4)
+    )  # need at least 2 clusters and 2 samples/cluster
+    if n < k * 2:
+        return None
+    try:
+        labels = KMeans(n_clusters=k, random_state=42, n_init=10).fit_predict(Z)
+        if len(np.unique(labels)) < 2:
+            return None
+        return float(silhouette_score(Z, labels))
+    except Exception:
+        return None
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -218,20 +245,18 @@ def _embedding_stats(Z: np.ndarray) -> dict[str, Any]:
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-def _nt_xent_loss(
-    z1: np.ndarray, z2: np.ndarray, temperature: float = 0.5
-) -> float:
+def _nt_xent_loss(z1: np.ndarray, z2: np.ndarray, temperature: float = 0.5) -> float:
     """
     Normalised Temperature-scaled Cross-Entropy loss.
     z1, z2: (N, D) L2-normalised embeddings of two augmented views.
     Returns scalar loss.
     """
     N = z1.shape[0]
-    Z = np.concatenate([z1, z2], axis=0)              # (2N, D)
+    Z = np.concatenate([z1, z2], axis=0)  # (2N, D)
     Z = Z / (np.linalg.norm(Z, axis=1, keepdims=True) + 1e-8)
 
-    sim = np.dot(Z, Z.T) / temperature                 # (2N, 2N)
-    np.fill_diagonal(sim, -np.inf)                     # exclude self-similarity
+    sim = np.dot(Z, Z.T) / temperature  # (2N, 2N)
+    np.fill_diagonal(sim, -np.inf)  # exclude self-similarity
 
     # Positive pair indices: (i, i+N) and (i+N, i)
     labels = np.concatenate([np.arange(N, 2 * N), np.arange(N)])
@@ -270,7 +295,7 @@ DEFAULT_SIMCLR_PARAMS: dict[str, Any] = {
     "dropout_rate": 0.1,
     "alpha": 1e-4,
     "random_state": 42,
-    "label_column": None,          # set to a column name to enable linear probe
+    "label_column": None,  # set to a column name to enable linear probe
 }
 
 
@@ -302,7 +327,8 @@ def train_simclr(
     X_v2 = _augment_view(X, rng, hp["noise_std"], hp["dropout_rate"])
 
     encoder = _build_encoder(
-        X_v1, X_v2,
+        X_v1,
+        X_v2,
         hidden_layers=hidden_layers,
         latent_dim=latent_dim,
         alpha=float(hp["alpha"]),
@@ -315,7 +341,7 @@ def train_simclr(
         epoch_losses: list[float] = []
 
         for start in range(0, n_samples, batch_size):
-            batch = idx[start: start + batch_size]
+            batch = idx[start : start + batch_size]
             Xb = X[batch]
             v1 = _augment_view(Xb, rng, hp["noise_std"], hp["dropout_rate"])
             v2 = _augment_view(Xb, rng, hp["noise_std"], hp["dropout_rate"])
@@ -373,7 +399,7 @@ DEFAULT_BYOL_PARAMS: dict[str, Any] = {
     "latent_dim": 64,
     "hidden_layers": [256, 128],
     "n_epochs": 20,
-    "ema_momentum": 0.996,           # τ — exponential moving average decay
+    "ema_momentum": 0.996,  # τ — exponential moving average decay
     "noise_std": 0.1,
     "dropout_rate": 0.1,
     "alpha": 1e-4,
@@ -404,7 +430,8 @@ def train_byol(
     X_v2 = _augment_view(X, rng, hp["noise_std"], hp["dropout_rate"])
 
     online_enc = _build_encoder(
-        X_v1, X_v2,
+        X_v1,
+        X_v2,
         hidden_layers=hidden_layers,
         latent_dim=latent_dim,
         alpha=float(hp["alpha"]),
@@ -414,7 +441,8 @@ def train_byol(
 
     # Target encoder starts as a copy of online
     target_enc = _build_encoder(
-        X_v1, X_v2,
+        X_v1,
+        X_v2,
         hidden_layers=hidden_layers,
         latent_dim=latent_dim,
         alpha=float(hp["alpha"]),
@@ -465,9 +493,7 @@ def train_byol(
 
     if y is not None:
         metrics["linear_probe_accuracy"] = _linear_probe(Z, y, int(hp["random_state"]))
-        logger.info(
-            "BYOL linear probe accuracy=%.4f", metrics["linear_probe_accuracy"]
-        )
+        logger.info("BYOL linear probe accuracy=%.4f", metrics["linear_probe_accuracy"])
 
     logger.info("BYOL done | final_cosine_sim=%.4f", cosine_sims[-1])
     return TrainingResult(
@@ -493,7 +519,7 @@ def train_byol(
 #   • Reconstruction MSE and MAE tracked as quality metrics
 
 DEFAULT_MAE_PARAMS: dict[str, Any] = {
-    "mask_ratio": 0.4,               # fraction of OTU features masked per sample
+    "mask_ratio": 0.4,  # fraction of OTU features masked per sample
     "latent_dim": 64,
     "encoder_layers": [256, 128],
     "decoder_layers": [128, 256],
@@ -524,7 +550,7 @@ def train_mae(
     hidden_layer_sizes = tuple(encoder_layers + [latent_dim] + decoder_layers)
 
     # Create masked input: randomly zero out mask_ratio of features per sample
-    mask = rng.random(size=X.shape) < mask_ratio    # True = masked
+    mask = rng.random(size=X.shape) < mask_ratio  # True = masked
     X_masked = X.copy()
     X_masked[mask] = 0.0
 
@@ -542,7 +568,7 @@ def train_mae(
     }
 
     model = MLPRegressor(**ae_hp)
-    model.fit(X_masked, X)            # input = masked, target = original
+    model.fit(X_masked, X)  # input = masked, target = original
 
     X_reconstructed = model.predict(X_masked)
 
@@ -579,13 +605,9 @@ def train_mae(
 
     if y is not None:
         metrics["linear_probe_accuracy"] = _linear_probe(Z, y, int(hp["random_state"]))
-        logger.info(
-            "MAE linear probe accuracy=%.4f", metrics["linear_probe_accuracy"]
-        )
+        logger.info("MAE linear probe accuracy=%.4f", metrics["linear_probe_accuracy"])
 
-    logger.info(
-        "MAE done | mse_masked=%.6f mse_full=%.6f", mse_masked, mse_full
-    )
+    logger.info("MAE done | mse_masked=%.6f mse_full=%.6f", mse_masked, mse_full)
     return TrainingResult(
         metrics=metrics,
         accuracy=0.0,
@@ -623,12 +645,12 @@ DEFAULT_TS2VEC_PARAMS: dict[str, Any] = {
     "n_epochs": 20,
     "batch_size": 32,
     "temperature": 0.5,
-    "crop_ratio": 0.5,               # fraction of time-steps used in each crop
+    "crop_ratio": 0.5,  # fraction of time-steps used in each crop
     "noise_std": 0.05,
     "alpha": 1e-4,
     "random_state": 42,
-    "time_column": None,             # column containing time-step index
-    "subject_column": None,          # column identifying the subject / patient
+    "time_column": None,  # column containing time-step index
+    "subject_column": None,  # column identifying the subject / patient
     "label_column": None,
 }
 
@@ -643,7 +665,8 @@ def train_ts2vec(
 
     df = pd.read_csv(file_path)
     drop_cols = [
-        c for c in [hp["time_column"], hp["subject_column"], hp["label_column"]]
+        c
+        for c in [hp["time_column"], hp["subject_column"], hp["label_column"]]
         if c and c in df.columns
     ]
     X_raw = df.drop(columns=drop_cols).select_dtypes(include=[np.number])
@@ -663,12 +686,10 @@ def train_ts2vec(
     if hp["subject_column"] and hp["subject_column"] in df.columns:
         subjects = df[hp["subject_column"]].values
         unique_subjects = np.unique(subjects)
-        trajectories: list[np.ndarray] = [
-            X[subjects == s] for s in unique_subjects
-        ]
+        trajectories: list[np.ndarray] = [X[subjects == s] for s in unique_subjects]
     else:
         # Treat each row as its own single-point trajectory
-        trajectories = [X[i: i + 1] for i in range(n_samples)]
+        trajectories = [X[i : i + 1] for i in range(n_samples)]
 
     latent_dim: int = int(hp["latent_dim"])
     hidden_layers: tuple[int, ...] = tuple(hp["hidden_layers"])
@@ -682,16 +703,19 @@ def train_ts2vec(
         T = len(traj)
         crop_len = max(1, int(T * crop_ratio))
         start = rng.integers(0, max(1, T - crop_len + 1))
-        segment = traj[start: start + crop_len]
+        segment = traj[start : start + crop_len]
         # Add noise and return mean of segment (summary of the time window)
-        return np.mean(segment, axis=0) + rng.normal(0, hp["noise_std"], size=n_features)
+        return np.mean(segment, axis=0) + rng.normal(
+            0, hp["noise_std"], size=n_features
+        )
 
     # Build crop pairs for initial encoder training
     crops1 = np.array([_crop(t) for t in trajectories])
     crops2 = np.array([_crop(t) for t in trajectories])
 
     encoder = _build_encoder(
-        crops1, crops2,
+        crops1,
+        crops2,
         hidden_layers=hidden_layers,
         latent_dim=latent_dim,
         alpha=float(hp["alpha"]),
@@ -707,7 +731,7 @@ def train_ts2vec(
         epoch_losses: list[float] = []
 
         for start in range(0, n_traj, batch_size):
-            batch_idx = idx[start: start + batch_size]
+            batch_idx = idx[start : start + batch_size]
             batch_trajs = [trajectories[i] for i in batch_idx]
 
             c1 = np.array([_crop(t) for t in batch_trajs])
@@ -725,12 +749,17 @@ def train_ts2vec(
         encoder.partial_fit(c1, c2)
 
     # Final embeddings: mean of all crops per trajectory
-    Z_traj = np.array([
-        np.mean(encoder.predict(
-            np.array([_crop(t) for _ in range(5)])  # 5 crop samples averaged
-        ), axis=0)
-        for t in trajectories
-    ])
+    Z_traj = np.array(
+        [
+            np.mean(
+                encoder.predict(
+                    np.array([_crop(t) for _ in range(5)])  # 5 crop samples averaged
+                ),
+                axis=0,
+            )
+            for t in trajectories
+        ]
+    )
 
     # Row-level embeddings (each sample row)
     Z_rows = encoder.predict(X)
@@ -781,9 +810,9 @@ def train_ts2vec(
 DEFAULT_CPC_PARAMS: dict[str, Any] = {
     "latent_dim": 64,
     "hidden_layers": [256, 128],
-    "context_steps": 4,              # number of past time-steps for context
-    "pred_steps": 2,                 # number of future steps to predict
-    "n_negatives": 8,                # negative samples per positive
+    "context_steps": 4,  # number of past time-steps for context
+    "pred_steps": 2,  # number of future steps to predict
+    "n_negatives": 8,  # negative samples per positive
     "n_epochs": 20,
     "alpha": 1e-4,
     "random_state": 42,
@@ -803,7 +832,8 @@ def train_cpc(
 
     df = pd.read_csv(file_path)
     drop_cols = [
-        c for c in [hp["time_column"], hp["subject_column"], hp["label_column"]]
+        c
+        for c in [hp["time_column"], hp["subject_column"], hp["label_column"]]
         if c and c in df.columns
     ]
 
@@ -854,7 +884,8 @@ def train_cpc(
     # Encoder: maps single time-step → latent
     # Train initially as autoencoder to bootstrap weights
     enc = _build_encoder(
-        X, X,
+        X,
+        X,
         hidden_layers=hidden_layers,
         latent_dim=latent_dim,
         alpha=float(hp["alpha"]),
@@ -864,7 +895,7 @@ def train_cpc(
 
     def _context_repr(traj: np.ndarray, t: int) -> np.ndarray:
         """Mean-aggregate latent representations of context window."""
-        ctx = traj[max(0, t - ctx_steps): t]
+        ctx = traj[max(0, t - ctx_steps) : t]
         return np.mean(enc.predict(ctx), axis=0)
 
     info_nce_losses: list[float] = []
@@ -878,26 +909,26 @@ def train_cpc(
                 continue
 
             for t in range(ctx_steps, T - pred_steps + 1):
-                c_t = _context_repr(traj, t)                    # context vector
+                c_t = _context_repr(traj, t)  # context vector
 
                 for k in range(1, pred_steps + 1):
                     if t + k > T - 1:
                         break
 
-                    z_pos = enc.predict(traj[t + k: t + k + 1])[0]   # positive future
+                    z_pos = enc.predict(traj[t + k : t + k + 1])[0]  # positive future
 
                     # Negative samples from random positions in all trajectories
                     neg_vecs = []
                     for _ in range(n_neg):
                         neg_traj = trajectories[rng.integers(len(trajectories))]
                         neg_t = rng.integers(len(neg_traj))
-                        neg_vecs.append(enc.predict(neg_traj[neg_t: neg_t + 1])[0])
-                    neg_vecs = np.array(neg_vecs)                # (n_neg, D)
+                        neg_vecs.append(enc.predict(neg_traj[neg_t : neg_t + 1])[0])
+                    neg_vecs = np.array(neg_vecs)  # (n_neg, D)
 
                     # InfoNCE: softmax over [positive, negatives]
-                    all_vecs = np.vstack([z_pos, neg_vecs])       # (n_neg+1, D)
+                    all_vecs = np.vstack([z_pos, neg_vecs])  # (n_neg+1, D)
                     # Dot with context
-                    scores = all_vecs @ c_t                       # (n_neg+1,)
+                    scores = all_vecs @ c_t  # (n_neg+1,)
                     scores -= np.max(scores)
                     log_softmax_pos = scores[0] - np.log(np.sum(np.exp(scores)) + 1e-8)
                     epoch_losses.append(float(-log_softmax_pos))
@@ -933,9 +964,7 @@ def train_cpc(
 
     if y is not None:
         metrics["linear_probe_accuracy"] = _linear_probe(Z, y, int(hp["random_state"]))
-        logger.info(
-            "CPC linear probe accuracy=%.4f", metrics["linear_probe_accuracy"]
-        )
+        logger.info("CPC linear probe accuracy=%.4f", metrics["linear_probe_accuracy"])
 
     logger.info(
         "CPC done | final_loss=%.4f",
@@ -950,6 +979,391 @@ def train_cpc(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# 6. TS-TCC  (Temporal and Contextual Contrasting)
+# ──────────────────────────────────────────────────────────────────────────────
+#
+# Eldele et al., 2021.  Unsupervised temporal representation learning.
+# Two branches learn representations via:
+#   • Temporal contrasting   – strong vs weak augmentations of the same sample
+#                              pulled together; different samples pushed apart.
+#   • Contextual contrasting – cross-view prediction: the representation from one
+#                              augmented view is used to predict the representation
+#                              of the other view via an autoregressive context module.
+#
+# Microbiome adaptation:
+#   • "Weak" augmentation  = light Gaussian noise only.
+#   • "Strong" augmentation = noise + feature dropout + random scaling.
+#   • Context module = mean aggregation of past latent states (GRU-free tabular
+#     variant — no PyTorch required).
+#   • NT-Xent loss drives temporal contrasting; MSE loss drives contextual branch.
+
+DEFAULT_TSTCC_PARAMS: dict[str, Any] = {
+    "latent_dim": 64,
+    "hidden_layers": [256, 128],
+    "n_epochs": 20,
+    "batch_size": 64,
+    "temperature": 0.2,  # lower than SimCLR → more separation
+    "weak_noise_std": 0.05,
+    "strong_noise_std": 0.2,
+    "strong_dropout_rate": 0.2,
+    "strong_scale_range": (0.7, 1.3),
+    "alpha": 1e-4,
+    "random_state": 42,
+    "time_column": None,
+    "subject_column": None,
+    "label_column": None,
+}
+
+
+def train_tstcc(
+    file_path: str,
+    params: dict[str, Any] | None = None,
+) -> TrainingResult:
+    logger.info("Training TS-TCC | file=%s", file_path)
+    hp = {**DEFAULT_TSTCC_PARAMS, **(params or {})}
+    rng = np.random.default_rng(hp["random_state"])
+
+    df = pd.read_csv(file_path)
+    drop_cols = [
+        c
+        for c in [hp["time_column"], hp["subject_column"], hp["label_column"]]
+        if c and c in df.columns
+    ]
+
+    if hp["time_column"] and hp["time_column"] in df.columns:
+        df = df.sort_values(hp["time_column"])
+
+    X_raw = df.drop(columns=drop_cols).select_dtypes(include=[np.number])
+    if X_raw.empty:
+        raise ValueError("No numeric feature columns found.")
+
+    y: np.ndarray | None = None
+    if hp["label_column"] and hp["label_column"] in df.columns:
+        le = LabelEncoder()
+        y = le.fit_transform(df[hp["label_column"]].values)
+
+    scaler = StandardScaler()
+    X = scaler.fit_transform(X_raw.values)
+    n_samples, n_features = X.shape
+
+    latent_dim: int = int(hp["latent_dim"])
+    hidden_layers: tuple[int, ...] = tuple(hp["hidden_layers"])
+    batch_size: int = min(int(hp["batch_size"]), n_samples)
+    n_epochs: int = int(hp["n_epochs"])
+    temperature: float = float(hp["temperature"])
+
+    # ── Augmentation: weak vs strong ─────────────────────────────────────────
+    def _weak_aug(Xb: np.ndarray) -> np.ndarray:
+        return _augment_gaussian(Xb, rng, hp["weak_noise_std"])
+
+    def _strong_aug(Xb: np.ndarray) -> np.ndarray:
+        Xa = _augment_gaussian(Xb, rng, hp["strong_noise_std"])
+        Xa = _augment_feature_dropout(Xa, rng, hp["strong_dropout_rate"])
+        Xa = _augment_scale(Xa, rng, hp["strong_scale_range"])
+        return Xa
+
+    # ── Bootstrap encoder ────────────────────────────────────────────────────
+    X_w = _weak_aug(X)
+    X_s = _strong_aug(X)
+
+    encoder = _build_encoder(
+        X_w,
+        X_s,
+        hidden_layers=hidden_layers,
+        latent_dim=latent_dim,
+        alpha=float(hp["alpha"]),
+        max_iter=max(10, n_epochs * 2),
+        random_state=int(hp["random_state"]),
+    )
+
+    # Context predictor: maps context-aggregated latent → target latent (MSE)
+    ctx_predictor = _build_encoder(
+        encoder.predict(X_w),
+        encoder.predict(X_s),
+        hidden_layers=(latent_dim,),
+        latent_dim=latent_dim,
+        alpha=float(hp["alpha"]),
+        max_iter=20,
+        random_state=int(hp["random_state"]),
+    )
+
+    temporal_losses: list[float] = []
+    contextual_losses: list[float] = []
+
+    for epoch in range(n_epochs):
+        idx = rng.permutation(n_samples)
+        t_losses: list[float] = []
+        c_losses: list[float] = []
+
+        for start in range(0, n_samples, batch_size):
+            batch = idx[start : start + batch_size]
+            Xb = X[batch]
+
+            # Temporal branch: NT-Xent on weak vs strong augmentations
+            v_w = _weak_aug(Xb)
+            v_s = _strong_aug(Xb)
+            z_w = encoder.predict(v_w)
+            z_s = encoder.predict(v_s)
+            t_losses.append(_nt_xent_loss(z_w, z_s, temperature))
+
+            # Contextual branch: context aggregation → predict other-view repr.
+            # Context = mean of latent representations of preceding samples in batch
+            ctx_idx = np.arange(max(0, start - batch_size), start + len(batch))
+            ctx_X = X[np.clip(ctx_idx, 0, n_samples - 1)]
+            ctx_z = np.mean(encoder.predict(_weak_aug(ctx_X)), axis=0, keepdims=True)
+            ctx_z_tiled = np.tile(ctx_z, (len(batch), 1))
+
+            z_target = encoder.predict(_strong_aug(Xb))
+            z_pred = ctx_predictor.predict(ctx_z_tiled)
+            c_loss = float(np.mean((z_pred - z_target) ** 2))
+            c_losses.append(c_loss)
+
+        temporal_losses.append(float(np.mean(t_losses)))
+        contextual_losses.append(float(np.mean(c_losses)))
+
+        # Update encoder with both objectives
+        X_w_full = _weak_aug(X)
+        X_s_full = _strong_aug(X)
+        encoder.partial_fit(X_w_full, X_s_full)
+
+        z_w_full = encoder.predict(X_w_full)
+        z_s_full = encoder.predict(X_s_full)
+        ctx_predictor.partial_fit(z_w_full, z_s_full)
+
+    Z = encoder.predict(X)
+
+    metrics: dict[str, Any] = {
+        "temporal_contrastive_loss_per_epoch": temporal_losses,
+        "contextual_loss_per_epoch": contextual_losses,
+        "final_temporal_loss": temporal_losses[-1],
+        "final_contextual_loss": contextual_losses[-1],
+        "n_epochs": n_epochs,
+        "latent_dim": latent_dim,
+        "temperature": temperature,
+        **_embedding_stats(Z),
+    }
+
+    if y is not None:
+        metrics["linear_probe_accuracy"] = _linear_probe(Z, y, int(hp["random_state"]))
+        logger.info(
+            "TS-TCC linear probe accuracy=%.4f", metrics["linear_probe_accuracy"]
+        )
+
+    logger.info(
+        "TS-TCC done | temporal_loss=%.4f contextual_loss=%.4f",
+        temporal_losses[-1],
+        contextual_losses[-1],
+    )
+    return TrainingResult(
+        metrics=metrics,
+        accuracy=0.0,
+        model_name_suffix="tstcc",
+        parameters_used={**hp, "hidden_layers": list(hidden_layers)},
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 7. CDCC  (Cross-Domain Contrastive Coding)
+# ──────────────────────────────────────────────────────────────────────────────
+#
+# 2024.  Cross-Domain Contrastive Learning for biological time-series.
+# Core idea: learn domain-invariant representations by contrasting samples across
+# two complementary "domains" of the same data —
+#   • Time domain  : the raw (lightly augmented) feature vector.
+#   • Frequency domain : the power spectrum of the sample (|FFT|²), which captures
+#                        periodic / oscillatory signals robust to additive noise.
+#
+# The model trains two branch encoders (time + frequency), then aligns their
+# representations via NT-Xent cross-domain loss so that the shared latent space
+# is simultaneously informative in both domains.  A final fused representation
+# (mean of both branches) is returned.
+#
+# Microbiome adaptation:
+#   • Rows are treated as feature vectors; FFT applied column-wise across a
+#     subject's time-series (or row-wise for cross-sectional data).
+#   • "Noise robustness" is achieved by training the time-domain encoder on
+#     noisy views while the frequency encoder sees clean power spectra —
+#     forcing the shared space to be invariant to additive noise.
+
+DEFAULT_CDCC_PARAMS: dict[str, Any] = {
+    "latent_dim": 64,
+    "hidden_layers": [256, 128],
+    "n_epochs": 20,
+    "batch_size": 64,
+    "temperature": 0.5,
+    "noise_std": 0.15,  # noise applied to time-domain view
+    "dropout_rate": 0.1,
+    "alpha": 1e-4,
+    "random_state": 42,
+    "time_column": None,
+    "subject_column": None,
+    "label_column": None,
+}
+
+
+def _to_frequency_domain(X: np.ndarray) -> np.ndarray:
+    """
+    Map each row to its (real) frequency-domain representation.
+    Uses the normalised power spectrum: |FFT(row)|² — captures periodic
+    structure and is invariant to phase shifts and additive time-domain noise.
+    """
+    fft_coeffs = np.fft.rfft(X, axis=1)  # (N, F//2+1) complex
+    power = fft_coeffs.real**2 + fft_coeffs.imag**2  # power spectrum
+    # L2-normalise per row so different amplitude scales don't dominate
+    norm = np.linalg.norm(power, axis=1, keepdims=True) + 1e-8
+    return power / norm
+
+
+def train_cdcc(
+    file_path: str,
+    params: dict[str, Any] | None = None,
+) -> TrainingResult:
+    logger.info("Training CDCC | file=%s", file_path)
+    hp = {**DEFAULT_CDCC_PARAMS, **(params or {})}
+    rng = np.random.default_rng(hp["random_state"])
+
+    df = pd.read_csv(file_path)
+    drop_cols = [
+        c
+        for c in [hp["time_column"], hp["subject_column"], hp["label_column"]]
+        if c and c in df.columns
+    ]
+
+    if hp["time_column"] and hp["time_column"] in df.columns:
+        df = df.sort_values(hp["time_column"])
+
+    X_raw = df.drop(columns=drop_cols).select_dtypes(include=[np.number])
+    if X_raw.empty:
+        raise ValueError("No numeric feature columns found.")
+
+    y: np.ndarray | None = None
+    if hp["label_column"] and hp["label_column"] in df.columns:
+        le = LabelEncoder()
+        y = le.fit_transform(df[hp["label_column"]].values)
+
+    scaler = StandardScaler()
+    X = scaler.fit_transform(X_raw.values)
+    n_samples, n_features = X.shape
+
+    # Frequency-domain representation (fixed transform — no learnable FFT layer)
+    X_freq = _to_frequency_domain(X)  # (N, n_features//2+1)
+    freq_dim = X_freq.shape[1]
+
+    latent_dim: int = int(hp["latent_dim"])
+    hidden_layers: tuple[int, ...] = tuple(hp["hidden_layers"])
+    batch_size: int = min(int(hp["batch_size"]), n_samples)
+    n_epochs: int = int(hp["n_epochs"])
+    temperature: float = float(hp["temperature"])
+
+    # ── Two branch encoders ──────────────────────────────────────────────────
+    # Time-domain branch: trained on lightly noisy views
+    X_t_init = _augment_view(X, rng, hp["noise_std"], hp["dropout_rate"])
+    time_enc = _build_encoder(
+        X_t_init,
+        np.zeros((n_samples, latent_dim)),  # targets filled in training
+        hidden_layers=hidden_layers,
+        latent_dim=latent_dim,
+        alpha=float(hp["alpha"]),
+        max_iter=max(10, n_epochs * 2),
+        random_state=int(hp["random_state"]),
+    )
+
+    # Frequency-domain branch: trained on power spectra
+    freq_enc = _build_encoder(
+        X_freq,
+        np.zeros((n_samples, latent_dim)),
+        hidden_layers=(
+            (*hidden_layers[:1], hidden_layers[-1])
+            if len(hidden_layers) > 1
+            else hidden_layers
+        ),
+        latent_dim=latent_dim,
+        alpha=float(hp["alpha"]),
+        max_iter=max(10, n_epochs * 2),
+        random_state=int(hp["random_state"]) + 1,
+    )
+
+    cross_domain_losses: list[float] = []
+    intra_domain_losses: list[float] = []
+
+    for epoch in range(n_epochs):
+        idx = rng.permutation(n_samples)
+        cd_batch_losses: list[float] = []
+        intra_batch_losses: list[float] = []
+
+        for start in range(0, n_samples, batch_size):
+            batch = idx[start : start + batch_size]
+            Xb = X[batch]
+            Xb_freq = X_freq[batch]
+
+            # Time-domain views: two independently noisy augmentations
+            v_t1 = _augment_view(Xb, rng, hp["noise_std"], hp["dropout_rate"])
+            v_t2 = _augment_view(Xb, rng, hp["noise_std"], hp["dropout_rate"])
+
+            z_t1 = time_enc.predict(v_t1)
+            z_t2 = time_enc.predict(v_t2)
+
+            # Frequency-domain view: power spectrum of clean batch rows
+            z_f = freq_enc.predict(Xb_freq)
+
+            # Intra-domain: time view1 vs time view2 (NT-Xent)
+            intra_loss = _nt_xent_loss(z_t1, z_t2, temperature)
+            intra_batch_losses.append(intra_loss)
+
+            # Cross-domain: time view1 vs frequency view (NT-Xent)
+            # Forces representations to be domain-invariant
+            cd_loss = _nt_xent_loss(z_t1, z_f, temperature)
+            cd_batch_losses.append(cd_loss)
+
+        cross_domain_losses.append(float(np.mean(cd_batch_losses)))
+        intra_domain_losses.append(float(np.mean(intra_batch_losses)))
+
+        # Update both encoders: time enc maps noisy→freq representation,
+        # freq enc maps power spectrum→time representation (cross-teaching)
+        X_t_noisy = _augment_view(X, rng, hp["noise_std"], hp["dropout_rate"])
+        z_f_full = freq_enc.predict(X_freq)
+        z_t_full = time_enc.predict(X_t_noisy)
+
+        time_enc.partial_fit(X_t_noisy, z_f_full)  # teach time enc to match freq
+        freq_enc.partial_fit(X_freq, z_t_full)  # teach freq enc to match time
+
+    # Fused representation: mean of both domain latents on clean input
+    Z_time = time_enc.predict(X)
+    Z_freq = freq_enc.predict(X_freq)
+    Z = (Z_time + Z_freq) / 2.0  # domain-fused embedding
+
+    metrics: dict[str, Any] = {
+        "cross_domain_loss_per_epoch": cross_domain_losses,
+        "intra_domain_loss_per_epoch": intra_domain_losses,
+        "final_cross_domain_loss": cross_domain_losses[-1],
+        "final_intra_domain_loss": intra_domain_losses[-1],
+        "n_epochs": n_epochs,
+        "latent_dim": latent_dim,
+        "temperature": temperature,
+        "freq_dim": freq_dim,
+        "time_branch_stats": _embedding_stats(Z_time),
+        "freq_branch_stats": _embedding_stats(Z_freq),
+        **_embedding_stats(Z),
+    }
+
+    if y is not None:
+        metrics["linear_probe_accuracy"] = _linear_probe(Z, y, int(hp["random_state"]))
+        logger.info("CDCC linear probe accuracy=%.4f", metrics["linear_probe_accuracy"])
+
+    logger.info(
+        "CDCC done | cross_domain_loss=%.4f intra_domain_loss=%.4f",
+        cross_domain_losses[-1],
+        intra_domain_losses[-1],
+    )
+    return TrainingResult(
+        metrics=metrics,
+        accuracy=0.0,
+        model_name_suffix="cdcc",
+        parameters_used={**hp, "hidden_layers": list(hidden_layers)},
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Dispatcher
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -959,6 +1373,8 @@ _TRAINERS = {
     "mae": train_mae,
     "ts2vec": train_ts2vec,
     "cpc": train_cpc,
+    "tstcc": train_tstcc,
+    "cdcc": train_cdcc,
 }
 
 

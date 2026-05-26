@@ -29,6 +29,8 @@ class ModelType(str, Enum):
     MAE = "mae"
     TS2VEC = "ts2vec"
     CPC = "cpc"
+    TSTCC = "tstcc"
+    CDCC = "cdcc"
 
 
 _SUPERVISED_TYPES: frozenset[str] = frozenset(
@@ -58,6 +60,8 @@ _SELF_SUPERVISED_TYPES: frozenset[str] = frozenset(
         ModelType.MAE,
         ModelType.TS2VEC,
         ModelType.CPC,
+        ModelType.TSTCC,
+        ModelType.CDCC,
     }
 )
 
@@ -124,7 +128,7 @@ class TrainSelfSupervisedModelRequest(BaseModel):
         ...,
         description=(
             "Type of self-supervised model to train "
-            "(simclr | byol | mae | ts2vec | cpc)"
+            "(simclr | byol | mae | ts2vec | cpc | tstcc | cdcc)"
         ),
     )
     parameters: dict[str, Any] | None = Field(
@@ -132,7 +136,7 @@ class TrainSelfSupervisedModelRequest(BaseModel):
         description=(
             "Optional hyperparameters. "
             "Pass 'label_column' to enable a linear probe evaluation. "
-            "TS2Vec and CPC also accept 'time_column' and 'subject_column'."
+            "TS2Vec, CPC, TS-TCC, and CDCC also accept 'time_column' and 'subject_column'."
         ),
     )
 
