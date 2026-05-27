@@ -225,6 +225,11 @@ async def preview_preprocessing(
                     feat = feat.loc[~empty_samples]
                     meta = meta.loc[~empty_samples]
 
+                elif step_type == "drop_empty_features":
+                    empty_features = (feat == 0).all(axis=0)
+                    extra["dropped_feature_count"] = int(empty_features.sum())
+                    feat = feat.loc[:, ~empty_features]
+
                 elif step_type == "variance_filter":
                     min_var = float(step_params.get("minVariance", 1e-4))
                     var_series = feat.var(axis=0)

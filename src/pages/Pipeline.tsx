@@ -13,6 +13,7 @@ import { MODEL_CATEGORIES, type ModelCategoryConfig } from './pipeline/modelConf
 import { PreprocessingPipeline } from './pipeline/PreprocessingPipeline';
 import { ModelCategoryPicker } from './pipeline/ModelCategoryPicker';
 import { PreviewModal } from './pipeline/PreviewModal';
+import { NameModal } from './NameModal';
 
 // Re-export types/defs that external code may reference
 export { PREPROCESSING_STEP_DEFS } from './pipeline/types';
@@ -21,34 +22,6 @@ export type { PreprocessingStepDef } from './pipeline/types';
 // ─── Toast types ───────────────────────────────────────────────────────────────
 
 type Toast = { id: string; message: string; type: 'success' | 'error' | 'warning' | 'info' };
-
-// ─── NameModal ─────────────────────────────────────────────────────────────────
-
-function NameModal({ open, title, description, value, placeholder, error, loading, onChange, onConfirm, onClose }: {
-  open: boolean; title: string; description: string; value: string;
-  placeholder: string; error: string; loading?: boolean;
-  onChange: (v: string) => void; onConfirm: () => void; onClose: () => void;
-}) {
-  if (!open) return null;
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 px-4">
-      <div className="w-full max-w-md rounded-2xl border border-[#1e2d45] bg-[#0d1220] p-6 shadow-2xl">
-        <h3 className="text-base font-semibold text-slate-100 mb-1">{title}</h3>
-        <p className="text-xs text-slate-500 mb-4">{description}</p>
-        <input value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}
-          className="w-full rounded-xl border border-[#1e2d45] bg-slate-900 px-3 py-2.5 text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/60" />
-        {error && <p className="text-[11px] text-rose-400 mt-2">{error}</p>}
-        <div className="flex items-center justify-end gap-2 mt-5">
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={loading}>Cancel</Button>
-          <Button variant="primary" size="sm" onClick={onConfirm}
-            disabled={Boolean(error) || value.trim().length === 0} loading={loading}>
-            Run Experiment
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 // ─── Pipeline (main page) ──────────────────────────────────────────────────────
 
@@ -61,6 +34,7 @@ export function Pipeline() {
   const [datasets, setDatasets] = useState<DatasetItem[]>([]);
   const [selectedDatasetId, setSelectedDatasetId] = useState<number | null>(activeDatasetId);
   const [columns, setColumns] = useState<DatasetColumn[]>([]);
+  const [columnsLoading, setColumnsLoading] = useState(false);
 
   useEffect(() => {
     fetchDatasets()
@@ -72,9 +46,14 @@ export function Pipeline() {
 
   useEffect(() => {
     if (selectedDatasetId) {
-      fetchDatasetColumns(selectedDatasetId).then(setColumns).catch(() => setColumns([]));
+      setColumnsLoading(true);
+      fetchDatasetColumns(selectedDatasetId)
+        .then(setColumns)
+        .catch(() => setColumns([]))
+        .finally(() => setColumnsLoading(false));
     } else {
       setColumns([]);
+      setColumnsLoading(false);
     }
   }, [selectedDatasetId]);
 
@@ -273,6 +252,7 @@ export function Pipeline() {
           stepStats={stepStats}
           validationErrors={validationErrors}
           columns={columns}
+          columnsLoading={columnsLoading}
           selectedDatasetId={selectedDatasetId}
           onOpenPreview={() => setPreviewOpen(true)}
         />
@@ -299,7 +279,7 @@ export function Pipeline() {
         onClose={() => setModalOpen(false)}
         onConfirm={handleRun}
       />
-      <PreviewModal open={previewOpen} onClose={() => setPreviewOpen(false)} dataId={selectedDatasetId} steps={steps} />
+      <PreviewModal open={previewOpen} onClose={() => setPreviewOpen(false)} dataId={selectedDatasetId} steps={steps} columns={columns} />
 
       {/* Toast container */}
       <div className="fixed bottom-5 right-5 z-[100] flex flex-col gap-2.5 max-w-sm w-full pointer-events-none">
