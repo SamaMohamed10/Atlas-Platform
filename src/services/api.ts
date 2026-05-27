@@ -83,6 +83,43 @@ export async function fetchDatasets(): Promise<DatasetItem[]> {
 
 // ─── Experiments / Pipelines ──────────────────────────────────────────────────
 
+export interface PreprocessingStepInstance {
+  id: string;
+  type: string;
+  enabled: boolean;
+  params: Record<string, any>;
+}
+
+export interface DatasetColumn {
+  name: string;
+  type: 'numeric' | 'string';
+  category: 'abundance' | 'metadata';
+}
+
+export interface PreviewData {
+  shape: { rows: number; cols: number };
+  preview: {
+    columns: string[];
+    rows: Record<string, any>[];
+  };
+}
+
+export interface StepStat {
+  id: string;
+  type: string;
+  enabled: boolean;
+  n_before: number;
+  n_after: number;
+  extra: Record<string, any>;
+  error?: string;
+}
+
+export interface PreprocessingPreviewResponse {
+  before: PreviewData;
+  after: PreviewData;
+  step_stats?: StepStat[];
+}
+
 export type ExperimentMetrics = {
   accuracy: number | null;
   f1_weighted: number | null;
@@ -102,7 +139,7 @@ export type ExperimentItem = {
   status: 'completed' | 'failed' | 'running' | string;
   model_type: string;
   model_category: string;
-  preprocessing_steps: string[];
+  preprocessing_steps: (string | PreprocessingStepInstance)[];
   metrics: ExperimentMetrics;
   created_at: string;
   duration_seconds: number | null;
@@ -111,7 +148,7 @@ export type ExperimentItem = {
 export type RunExperimentRequest = {
   experiment_name: string;
   data_id: number;
-  preprocessing_steps: string[];
+  preprocessing_steps: PreprocessingStepInstance[];
   model_category: string;
   model_type: string;
   hyperparameters?: Record<string, unknown>;
@@ -128,6 +165,26 @@ export async function runExperiment(req: RunExperimentRequest): Promise<RunExper
     body: JSON.stringify(req),
   });
   return handleResponse<RunExperimentResponse>(res);
+}
+
+export async function fetchDatasetColumns(datasetId: number): Promise<DatasetColumn[]> {
+  const res = await fetch(`${BASE}/ingestion/datasets/${datasetId}/columns`, {
+    headers: authHeaders(),
+  });
+  const data = await handleResponse<{ columns: DatasetColumn[] }>(res);
+  return data.columns;
+}
+
+export async function previewPreprocessing(req: {
+  data_id: number;
+  preprocessing_steps: PreprocessingStepInstance[];
+}): Promise<PreprocessingPreviewResponse> {
+  const res = await fetch(`${BASE}/pipelines/preview-preprocessing`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(req),
+  });
+  return handleResponse<PreprocessingPreviewResponse>(res);
 }
 
 export async function fetchExperiments(): Promise<ExperimentItem[]> {

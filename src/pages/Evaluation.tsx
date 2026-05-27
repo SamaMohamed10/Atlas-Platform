@@ -16,6 +16,39 @@ import type { ExperimentItem, ExperimentMetrics } from '../services/api';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+function getStepLabel(step: any): string {
+  if (typeof step === 'string') {
+    return step.replace(/_/g, ' ');
+  }
+  const type = step?.type || '';
+  const params = step?.params || {};
+  switch (type) {
+    case 'rarefaction':
+      return `Rarefaction (depth: ${params.minReadCount ?? 10000})`;
+    case 'prevalence':
+      if (params.prevalenceType === 'percentage') {
+        return `Prevalence (>=${params.minPrevalencePct ?? 10}%)`;
+      }
+      return `Prevalence (>=${params.minPrevalenceCount ?? 5} samples)`;
+    case 'zero_inflation':
+      return `Pseudo-count (eps: ${params.epsilon ?? 1e-6})`;
+    case 'multiplicative_replacement':
+      return `Multiplicative Replacement (delta: ${params.delta ?? 1e-6})`;
+    case 'clr_ilr':
+      return 'CLR Transform';
+    case 'alr_transform':
+      return `ALR Transform (ref: ${params.referenceCol || 'default'})`;
+    case 'ilr_transform':
+      return 'ILR Transform';
+    case 'batch_correction':
+      return 'Batch Correction';
+    case 'custom_filter':
+      return `Custom Filter (${params.column || '?'} ${params.operator || '=='} ${params.value || ''})`;
+    default:
+      return type.replace(/_/g, ' ');
+  }
+}
+
 function fmtDate(iso: string) {
   if (!iso) return '—';
   try {
@@ -211,7 +244,11 @@ function ExportModal({
             <div className="flex flex-wrap gap-2">
               {exp.preprocessing_steps.length === 0
                 ? <Badge variant="muted">No steps</Badge>
-                : exp.preprocessing_steps.map(s => <Badge key={s} variant="muted">{s}</Badge>)}
+                : exp.preprocessing_steps.map((s, idx) => (
+                    <Badge key={typeof s === 'string' ? s + idx : (s.id || idx)} variant="muted">
+                      {getStepLabel(s)}
+                    </Badge>
+                  ))}
             </div>
           </Card>
 
@@ -267,12 +304,11 @@ function ExportModal({
 
 // ── Insights panel ────────────────────────────────────────────────────────────
 
-function InsightsPanel({ exp, metricRows }: { exp: ExperimentItem; metricRows: MetricRow[] }) {
+function InsightsPanel({ exp }: { exp: ExperimentItem }) {
   const insights: { icon: string; color: string; text: string }[] = [];
 
   const m = exp.metrics;
   const extra = m.extra ?? {};
-  const cat = exp.model_category;
 
   // Supervised insights
   if (m.accuracy != null) {
@@ -561,8 +597,10 @@ export function Evaluation() {
                     <p className={cn('text-lg font-bold', overallGrade.color)}>{overallGrade.label}</p>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {detailExp.preprocessing_steps.map(s => (
-                      <Badge key={s} variant="muted" className="text-[9px]">{s}</Badge>
+                    {detailExp.preprocessing_steps.map((s, idx) => (
+                      <Badge key={typeof s === 'string' ? s + idx : (s.id || idx)} variant="muted" className="text-[9px]">
+                        {getStepLabel(s)}
+                      </Badge>
                     ))}
                     {detailExp.preprocessing_steps.length === 0 && (
                       <Badge variant="muted" className="text-[9px]">No preprocessing</Badge>
@@ -595,7 +633,7 @@ export function Evaluation() {
             )}
 
             {/* Insights panel */}
-            <InsightsPanel exp={detailExp} metricRows={metricRows} />
+            <InsightsPanel exp={detailExp} />
 
             {/* Extra statistical / count details */}
             {detailExp.metrics.extra && Object.keys(detailExp.metrics.extra).length > 0 && (
