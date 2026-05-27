@@ -33,9 +33,20 @@ class DatasetItem(BaseModel):
     row_count: int | None
     column_count: int | None
     is_time_series: bool
+    is_public: bool
     sample_id_header: str | None
     patient_id_header: str | None
 
 
+class DatasetSummary(BaseModel):
+    data_id: int
+    data_file_name: str | None
+    metadata_file_name: str | None
+    row_count: int | None
+    column_count: int | None
+    is_time_series: bool
+    is_public: bool
+
+
 class DatasetListResponse(BaseModel):
-    datasets: list[DatasetItem]
+    datasets: list[DatasetItem | DatasetSummary]

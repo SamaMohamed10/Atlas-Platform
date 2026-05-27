@@ -140,11 +140,13 @@ async def run_experiment(
     experiment = Experiment(
         pipeline_id=pipeline.id,
         results_type=request.model_type,
+        is_public=request.is_public,
         results=json.dumps(
             {
                 "status": exp_status,
                 "model_category": model_category,
                 "model_type": request.model_type,
+                "is_public": request.is_public,
                 "preprocessing_steps": request.preprocessing_steps,
                 "experiment_name": request.experiment_name,
                 "metrics": metrics_dict,
@@ -166,6 +168,7 @@ async def run_experiment(
         experiment_name=request.experiment_name,
         status=exp_status,
         model_type=request.model_type,
+        is_public=request.is_public,
         model_category=model_category,
         preprocessing_steps=request.preprocessing_steps,
         metrics=metrics,
@@ -209,6 +212,7 @@ async def list_experiments(
                 experiment_name=data.get("experiment_name", f"Experiment #{exp.id}"),
                 status=data.get("status", "unknown"),
                 model_type=data.get("model_type", exp.results_type),
+                is_public=exp.is_public,
                 model_category=data.get("model_category", ""),
                 preprocessing_steps=data.get("preprocessing_steps", []),
                 metrics=_dict_to_metrics(data.get("metrics", {})),
@@ -250,6 +254,7 @@ async def get_experiment(
         experiment_name=data.get("experiment_name", f"Experiment #{exp.id}"),
         status=data.get("status", "unknown"),
         model_type=data.get("model_type", exp.results_type),
+        is_public=exp.is_public,
         model_category=data.get("model_category", ""),
         preprocessing_steps=data.get("preprocessing_steps", []),
         metrics=_dict_to_metrics(data.get("metrics", {})),

@@ -61,6 +61,7 @@ async def upload_dataset(
     sample_id_header: str | None = Form(None),
     patient_id_header: str | None = Form(None),
     is_time_series: bool = Form(False),
+    is_public: bool = Form(False),
     current_scientist: Scientist = Depends(get_current_scientist),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> IngestionResponse:
@@ -127,6 +128,7 @@ async def upload_dataset(
         sample_id_header=sample_id_header or "SampleID",
         patient_id_header=patient_id_header or "SubjectID",
         is_time_series=is_time_series,
+        is_public=is_public,
     )
     db_session.add(record)
     await db_session.commit()
@@ -163,6 +165,7 @@ async def get_datasets(
                 row_count=r.data_row_count,
                 column_count=r.data_column_count,
                 is_time_series=r.is_time_series,
+                is_public=r.is_public,
                 sample_id_header=r.sample_id_header,
                 patient_id_header=r.patient_id_header,
             )

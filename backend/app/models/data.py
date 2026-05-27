@@ -40,6 +40,7 @@ class Data(Base):
     sample_id_header: Mapped[str] = mapped_column(String(128), nullable=True, index=True)
     patient_id_header: Mapped[str] = mapped_column(String(128), nullable=True, index=True)
     is_time_series: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     scientist: Mapped[Scientist] = relationship("Scientist", back_populates="data_records")
     pipelines: Mapped[list[Pipeline]] = relationship("Pipeline", back_populates="data")

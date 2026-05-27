@@ -43,6 +43,10 @@ class RunExperimentRequest(BaseModel):
         ...,
         description="Specific algorithm, e.g. random_forest / kmeans / simclr / ancom_bc2",
     )
+    is_public: bool = Field(
+        default=False,
+        description="Whether the experiment should be visible to others",
+    )
     hyperparameters: dict[str, Any] | None = Field(default=None)
     target_column: str | None = Field(
         default=None,
@@ -72,6 +76,7 @@ class RunExperimentResponse(BaseModel):
     experiment_name: str
     status: str
     model_type: str
+    is_public: bool
     model_category: str
     preprocessing_steps: list[str]
     metrics: ExperimentMetrics
@@ -88,6 +93,7 @@ class ExperimentListItem(BaseModel):
     experiment_name: str
     status: str
     model_type: str
+    is_public: bool
     model_category: str
     preprocessing_steps: list[str]
     metrics: ExperimentMetrics
