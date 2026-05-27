@@ -265,3 +265,14 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
 .animate-float {
   animation: float 4s ease-in-out infinite;
 }
+
+@keyframes slideInRight {
+  from {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
