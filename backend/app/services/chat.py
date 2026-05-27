@@ -143,7 +143,26 @@ def _experiment_context_payload(experiment: Experiment) -> dict[str, Any]:
     else:
         context["evaluation_results"] = None
 
-    context["preprocessing_operations"] = get_mock_pipeline_operations(experiment.pipeline_id)
+    # Try to load actual operations queue if present
+    actual_ops = []
+    if experiment.pipeline and experiment.pipeline.operations_queue:
+        for idx, op in enumerate(experiment.pipeline.operations_queue):
+            if isinstance(op, dict):
+                actual_ops.append({
+                    "operation": op.get("type", "unknown"),
+                    "description": f"Custom step {idx + 1}: {op.get('type')}",
+                    "parameters": op.get("params", {})
+                })
+            else:
+                actual_ops.append({
+                    "operation": str(op),
+                    "description": f"Step {idx + 1}: {op}",
+                    "parameters": {}
+                })
+    if actual_ops:
+        context["preprocessing_operations"] = actual_ops
+    else:
+        context["preprocessing_operations"] = get_mock_pipeline_operations(experiment.pipeline_id)
     return context
 
 
