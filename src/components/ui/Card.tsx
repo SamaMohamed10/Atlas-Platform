@@ -1,13 +1,11 @@
 import React from 'react';
 import { cn } from '../../utils/cn';
 
-type Props = {
+interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
   children: React.ReactNode;
-  className?: string;
   glow?: 'cyan' | 'blue' | 'violet' | 'emerald' | 'none';
   hover?: boolean;
-  onClick?: () => void;
-};
+}
 
 const glowMap = {
   cyan: 'hover:border-cyan-500/40 hover:shadow-[0_0_30px_rgba(0,200,212,0.08)]',
@@ -17,10 +15,10 @@ const glowMap = {
   none: '',
 };
 
-export function Card({ children, className, glow = 'none', hover, onClick }: Props) {
+export function Card({ children, className, glow = 'none', hover, ...props }: CardProps) {
   return (
     <div
-      onClick={onClick}
+      {...props}
       className={cn(
         'rounded-2xl border border-[#1e2d45] bg-gradient-to-br from-[#111827] to-[#0d1220] transition-all duration-300',
         glow !== 'none' && glowMap[glow],
