@@ -211,6 +211,46 @@ async def download_ingested_file(
     )
 
 
+@router.get("/{data_id}/columns")
+@router.get("/datasets/{data_id}/columns")
+async def get_dataset_columns(
+    data_id: int,
+    current_scientist: Scientist = Depends(get_current_scientist),
+    db_session: AsyncSession = Depends(get_db_session),
+):
+    stmt = select(Data).where(Data.id == data_id, Data.scientist_id == current_scientist.id)
+    result = await db_session.execute(stmt)
+    record = result.scalar_one_or_none()
+    if record is None:
+        raise HTTPException(status_code=404, detail="Data record not found")
+    try:
+        import pandas as pd
+        from app.services.pipeline_runner import _load_dataframe, _load_metadata
+        df = _load_dataframe(record)
+        meta = _load_metadata(record)
+        columns_info = []
+        _meta_num = {"Age", "BMI", "SSPG"}
+        for c in df.columns:
+            is_num = pd.api.types.is_numeric_dtype(df[c])
+            columns_info.append({
+                "name": str(c),
+                "type": "numeric" if is_num else "string",
+                "category": "abundance" if (is_num and c not in _meta_num) else "metadata"
+            })
+        if meta is not None:
+            for c in meta.columns:
+                if not any(x["name"] == str(c) for x in columns_info):
+                    is_num = pd.api.types.is_numeric_dtype(meta[c])
+                    columns_info.append({
+                        "name": str(c),
+                        "type": "numeric" if is_num else "string",
+                        "category": "metadata"
+                    })
+        return {"columns": columns_info}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to parse columns: {str(exc)}")
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
