@@ -15,6 +15,7 @@ interface Props {
   stepStats: Record<string, StepStat>;
   validationErrors: Record<string, string[]>;
   columns: DatasetColumn[];
+  columnsLoading?: boolean;
   selectedDatasetId: number | null;
   onOpenPreview: () => void;
 }
@@ -61,7 +62,7 @@ const PRESETS = [
 // ─── Add-step dropdown categories ─────────────────────────────────────────────
 
 const ADD_CATEGORIES = [
-  { title: 'Basic Filters', types: ['drop_empty_samples', 'rarefaction', 'prevalence', 'variance_filter', 'custom_filter'] },
+  { title: 'Basic Filters', types: ['drop_empty_samples', 'drop_empty_features', 'rarefaction', 'prevalence', 'variance_filter', 'custom_filter'] },
   { title: 'Compositional Zero Handling', types: ['multiplicative_replacement', 'zero_inflation'] },
   { title: 'Log Transformations & Scaling', types: ['clr_ilr', 'alr_transform', 'ilr_transform', 'log10_transform'] },
   { title: 'Normalisation & Batch', types: ['relative_abundance', 'batch_correction'] },
@@ -69,7 +70,7 @@ const ADD_CATEGORIES = [
 
 // ─── PreprocessingPipeline ─────────────────────────────────────────────────────
 
-export function PreprocessingPipeline({ steps, setSteps, stepStats, validationErrors, columns, selectedDatasetId, onOpenPreview }: Props) {
+export function PreprocessingPipeline({ steps, setSteps, stepStats, validationErrors, columns, columnsLoading, selectedDatasetId, onOpenPreview }: Props) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
@@ -259,6 +260,7 @@ export function PreprocessingPipeline({ steps, setSteps, stepStats, validationEr
               errors={errors}
               stats={stepStats[step.id]}
               columns={columns}
+              columnsLoading={columnsLoading}
               onToggleExpand={() => setExpandedId(expandedId === step.id ? null : step.id)}
               onToggleSelect={() => setSelectedIds(prev => { const n = new Set(prev); n.has(step.id) ? n.delete(step.id) : n.add(step.id); return n; })}
               onToggleEnabled={val => setSteps(prev => prev.map(s => s.id === step.id ? { ...s, enabled: val } : s))}

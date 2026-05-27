@@ -36,6 +36,15 @@ export const PREPROCESSING_STEP_DEFS: PreprocessingStepDef[] = [
     defaultParams: {}
   },
   {
+    type: 'drop_empty_features',
+    label: 'Drop Empty Features',
+    icon: SlidersHorizontal,
+    color: 'emerald',
+    description: 'Removes taxa/columns that are zero across ALL samples.',
+    detail: 'Drops feature columns (taxa) that have a count of zero in every sample. These features carry no information and can cause issues in downstream transforms.',
+    defaultParams: {}
+  },
+  {
     type: 'rarefaction',
     label: 'Rarefaction Depth Filter',
     icon: SlidersHorizontal,

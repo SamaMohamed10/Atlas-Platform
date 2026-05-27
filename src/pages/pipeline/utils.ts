@@ -8,6 +8,13 @@ export function getPythonCodeSnippet(type: string, params: Record<string, unknow
 # Removes rows where the sum of features is zero
 df = df.loc[df.select_dtypes(include=[np.number]).sum(axis=1) > 0]`;
 
+    case 'drop_empty_features':
+      return `# Drop Empty Features
+# Removes columns that are zero in ALL samples
+feat_cols = df.select_dtypes(include=[np.number]).columns
+keep_mask = (df[feat_cols] != 0).any(axis=0)
+df = df.drop(columns=feat_cols[~keep_mask])`;
+
     case 'rarefaction':
       return `# Keep samples with sequencing depth >= ${params.minReadCount ?? 10000}
 sample_sums = df.sum(axis=1)

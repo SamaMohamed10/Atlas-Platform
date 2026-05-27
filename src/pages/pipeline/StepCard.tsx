@@ -20,6 +20,7 @@ interface Props {
   errors: string[];
   stats: StepStat | undefined;
   columns: DatasetColumn[];
+  columnsLoading?: boolean;
   onToggleExpand: () => void;
   onToggleSelect: () => void;
   onToggleEnabled: (val: boolean) => void;
@@ -39,7 +40,7 @@ interface Props {
 
 export function StepCard({
   step, isExpanded, isSelected, isCodeOpen, isDragging,
-  errors, stats, columns,
+  errors, stats, columns, columnsLoading,
   onToggleExpand, onToggleSelect, onToggleEnabled, onDelete,
   onParamChange, onToggleCode,
   onAutoAddZeroReplacement, onAutoAddDropEmpty,
@@ -51,7 +52,7 @@ export function StepCard({
   const isOn = step.enabled;
 
   const hasDroppedIds = stats?.extra?.dropped_ids && (stats.extra.dropped_ids as string[]).length > 0;
-  const isFilterStep = ['drop_empty_samples', 'rarefaction', 'custom_filter'].includes(step.type);
+  const isFilterStep = ['drop_empty_samples', 'drop_empty_features', 'rarefaction', 'custom_filter'].includes(step.type);
 
   return (
     <Card
@@ -126,6 +127,15 @@ export function StepCard({
                   {hasDroppedIds ? `Will drop ${(stats.extra!.dropped_ids as string[]).length} empty sample(s)` : 'No empty samples'}
                 </span>
               )}
+              {step.type === 'drop_empty_features' && stats.extra?.dropped_feature_count !== undefined && (
+                <span className={cn('rounded-md px-1.5 py-0.5 border font-semibold',
+                  (stats.extra.dropped_feature_count as number) > 0 ? 'bg-rose-950/20 border-rose-900/30 text-rose-350' : 'bg-emerald-950/20 border-emerald-900/30 text-emerald-400'
+                )}>
+                  {(stats.extra.dropped_feature_count as number) > 0
+                    ? `Drops ${stats.extra.dropped_feature_count} zero feature(s)`
+                    : 'No empty features'}
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -174,7 +184,7 @@ export function StepCard({
           )}
 
           {/* Step-specific parameters */}
-          <StepParams step={step} columns={columns} onParamChange={onParamChange} />
+          <StepParams step={step} columns={columns} columnsLoading={columnsLoading} onParamChange={onParamChange} />
 
           {/* Dropped IDs detail */}
           {step.type === 'drop_empty_samples' && stats && (
@@ -219,9 +229,10 @@ export function StepCard({
 
 // ─── Step-specific parameter controls ─────────────────────────────────────────
 
-function StepParams({ step, columns, onParamChange }: {
+function StepParams({ step, columns, columnsLoading, onParamChange }: {
   step: PreprocessingStepInstance;
   columns: DatasetColumn[];
+  columnsLoading?: boolean;
   onParamChange: (key: string, val: unknown) => void;
 }) {
   const p = step.params;
@@ -283,7 +294,7 @@ function StepParams({ step, columns, onParamChange }: {
   if (step.type === 'alr_transform') return (
     <div className="space-y-1">
       <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1 block">Reference Column</span>
-      <SearchableColumnSelect value={p.referenceCol || ''} columns={columns}
+      <SearchableColumnSelect value={p.referenceCol || ''} columns={columns} isLoading={columnsLoading}
         onChange={v => set('referenceCol', v)} placeholder="Select reference column..." />
     </div>
   );
@@ -313,7 +324,7 @@ function StepParams({ step, columns, onParamChange }: {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 items-end">
         <div className="space-y-1.5">
           <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">Column</span>
-          <SearchableColumnSelect value={p.column || ''} columns={columns}
+          <SearchableColumnSelect value={p.column || ''} columns={columns} isLoading={columnsLoading}
             onChange={v => set('column', v)} placeholder="Select column..." />
         </div>
         <div className="space-y-1.5">
