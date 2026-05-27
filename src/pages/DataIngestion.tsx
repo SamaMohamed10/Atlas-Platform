@@ -34,7 +34,7 @@ type FileItem = {
   file?: File;
 };
 
-const API_BASE_URL = (import.meta.env.VITE_API_URL ?? 'http://localhost:8000').replace(/\/+$/, '');
+
 // Accepted: csv, tsv, xlsx, AND txt (your gut_16s_abundance.txt is TSV)
 const ABUNDANCE_EXTS = ['.csv', '.tsv', '.xlsx', '.txt'];
 const METADATA_EXTS  = ['.csv', '.tsv', '.xlsx'];
