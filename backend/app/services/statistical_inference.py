@@ -29,6 +29,7 @@ from app.domain.statistical_model import (
     StatisticalAnalysisStatus,
 )
 from app.models.statistical_analysis import StatisticalAnalysis
+from app.repositories.data import DataRepository
 from app.repositories.statistical_analyses import StatisticalAnalysisRepository
 from app.services.statistical_models import run_statistical_analysis
 
@@ -57,11 +58,8 @@ async def _resolve_to_temp_csv(
     except ValueError:
         raise ValueError(f"Malformed dataset reference: '{file_path}'")
 
-    from sqlalchemy import select
-    from app.models.data import Data
-
-    result = await session.execute(select(Data).where(Data.id == data_id))
-    record = result.scalar_one_or_none()
+    repo = DataRepository(session)
+    record = await repo.get_by_id(data_id)
     if record is None:
         raise ValueError(f"Dataset id={data_id} not found.")
     if not record.data_file_blob:

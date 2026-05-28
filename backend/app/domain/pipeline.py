@@ -84,6 +84,39 @@ class RunExperimentResponse(BaseModel):
     created_at: str
 
 
+class UpdateExperimentRequest(BaseModel):
+    experiment_name: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional new display name for the experiment.",
+    )
+    is_public: bool | None = Field(
+        default=None,
+        description="Optional new visibility flag for the experiment.",
+    )
+    # Experiment-level edits only; pipeline-level fields moved to UpdatePipelineRequest
+
+
+class UpdatePipelineRequest(BaseModel):
+    pipeline_name: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional new display name for the pipeline.",
+    )
+    model_type: str | None = Field(
+        default=None,
+        description="Optional new model type to use for this pipeline (e.g. random_forest).",
+    )
+    hyperparameters: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional hyperparameter updates. When `model_type` is omitted or unchanged, only existing keys will be updated.",
+    )
+    operations_queue: list[str] | None = Field(
+        default=None,
+        description="Optional new preprocessing operations queue to apply for this pipeline.",
+    )
+
+
 # ── Listing ───────────────────────────────────────────────────────────────────
 
 
@@ -102,4 +135,50 @@ class ExperimentListItem(BaseModel):
 
 
 class ExperimentListResponse(BaseModel):
+    experiments: list[ExperimentListItem]
+
+
+class UpdateExperimentResponse(BaseModel):
+    experiment: ExperimentListItem
+    message: str
+    pipeline_hyperparameters: dict[str, Any] | None = None
+
+
+class PipelineItem(BaseModel):
+    pipeline_id: int
+    name: str
+    model_type: str | None = None
+    hyperparameters: dict[str, Any] | None = None
+    operations_queue: list[str] | None = None
+
+
+class SaveOrRunRequest(BaseModel):
+    pipeline_name: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional name to save the pipeline under.",
+    )
+    experiment_name: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional name for the experiment to run. Requires `pipeline_name` and `data_id` to run.",
+    )
+    data_id: int | None = Field(default=None)
+    preprocessing_steps: list[str] = Field(default_factory=list)
+    model_category: str | None = Field(default=None)
+    model_type: str | None = Field(default=None)
+    is_public: bool = Field(default=False)
+    hyperparameters: dict[str, Any] | None = Field(default=None)
+    target_column: str | None = Field(default=None)
+    group_column: str | None = Field(default=None)
+
+
+class SaveOrRunResponse(BaseModel):
+    pipeline: PipelineItem
+    experiment: RunExperimentResponse | None = None
+    message: str
+
+
+class PipelineDetailResponse(BaseModel):
+    pipeline: PipelineItem
     experiments: list[ExperimentListItem]

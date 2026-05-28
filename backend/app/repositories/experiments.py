@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
 from app.models.experiment import Experiment
 from app.models.pipeline import Pipeline
@@ -21,3 +22,15 @@ class ExperimentRepository(BaseRepository[Experiment]):
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_by_pipeline_id(self, pipeline_id: int) -> list[Experiment]:
+        return await self.list_filtered(Experiment.pipeline_id == pipeline_id, offset=0, limit=10_000)
+
+    async def get_with_pipeline_by_ids(self, experiment_ids: list[int]) -> list[Experiment]:
+        stmt = (
+            select(Experiment)
+            .where(Experiment.id.in_(experiment_ids))
+            .options(joinedload(Experiment.pipeline))
+        )
+        result = await self.session.execute(stmt)
+        return list(result.unique().scalars().all())

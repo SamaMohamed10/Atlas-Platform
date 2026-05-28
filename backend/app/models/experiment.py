@@ -17,6 +17,7 @@ class Experiment(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     pipeline_id: Mapped[int] = mapped_column(ForeignKey("pipelines.id"), nullable=False, index=True)
     results_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     results: Mapped[str | None] = mapped_column(Text, nullable=True)
 

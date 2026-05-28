@@ -25,7 +25,6 @@ from fastapi import (
     UploadFile,
     status,
 )
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_scientist
@@ -38,6 +37,9 @@ from app.domain.ingestion import (
 )
 from app.models.data import Data
 from app.models.scientist import Scientist
+from app.repositories.data import DataRepository
+from app.repositories.experiments import ExperimentRepository
+from app.repositories.pipelines import PipelineRepository
 
 logger = logging.getLogger(__name__)
 
@@ -130,9 +132,7 @@ async def upload_dataset(
         is_time_series=is_time_series,
         is_public=is_public,
     )
-    db_session.add(record)
-    await db_session.commit()
-    await db_session.refresh(record)
+    await DataRepository(db_session).add(record)
 
     return IngestionResponse(
         data_id=record.id,
@@ -149,13 +149,8 @@ async def get_datasets(
     current_scientist: Scientist = Depends(get_current_scientist),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> DatasetListResponse:
-    stmt = (
-        select(Data)
-        .where(Data.scientist_id == current_scientist.id)
-        .order_by(Data.id.desc())
-    )
-    result = await db_session.execute(stmt)
-    records = result.scalars().all()
+    repo = DataRepository(db_session)
+    records = await repo.list_by_scientist(current_scientist.id)
 
     return DatasetListResponse(
         datasets=[
@@ -174,6 +169,37 @@ async def get_datasets(
     )
 
 
+@router.delete(
+    "/{data_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete an uploaded dataset and related pipelines",
+)
+async def delete_dataset(
+    data_id: int,
+    current_scientist: Scientist = Depends(get_current_scientist),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> None:
+    data_repo = DataRepository(db_session)
+    pipeline_repo = PipelineRepository(db_session)
+    experiment_repo = ExperimentRepository(db_session)
+
+    record = await data_repo.get_by_id(data_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Data record not found")
+    if record.scientist_id != current_scientist.id:
+        raise HTTPException(status_code=403, detail="You cannot delete a dataset that does not belong to you.")
+
+    pipelines = await pipeline_repo.list_by_data_id(record.id)
+
+    for pipeline in pipelines:
+        experiments = await experiment_repo.list_by_pipeline_id(pipeline.id)
+        for experiment in experiments:
+            await experiment_repo.delete(experiment)
+        await pipeline_repo.delete(pipeline)
+
+    await data_repo.delete(record)
+
+
 # ── Download raw file ─────────────────────────────────────────────────────────
 
 
@@ -184,14 +210,12 @@ async def download_ingested_file(
     current_scientist: Scientist = Depends(get_current_scientist),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> Response:
-    stmt = select(Data).where(
-        Data.id == data_id,
-        Data.scientist_id == current_scientist.id,
-    )
-    result = await db_session.execute(stmt)
-    record = result.scalar_one_or_none()
+    repo = DataRepository(db_session)
+    record = await repo.get_by_id(data_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Data record not found")
+    if record.scientist_id != current_scientist.id:
+        raise HTTPException(status_code=403, detail="You cannot access a dataset that does not belong to you.")
 
     file_bytes = (
         record.metadata_file_blob if kind == "metadata" else record.data_file_blob

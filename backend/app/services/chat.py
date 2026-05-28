@@ -5,12 +5,11 @@ import logging
 import importlib
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
 
 from app.domain.chat import ChatRequest, ChatResponse
 from app.models.experiment import Experiment
+from app.repositories.experiments import ExperimentRepository
 
 logger = logging.getLogger(__name__)
 
@@ -217,13 +216,8 @@ async def fetch_experiment_context(session: AsyncSession, experiment_ids: list[i
         logger.info("No experiment ID supplied. Using general chat context.")
         return [0], [0], get_general_chat_context()[2]
 
-    stmt = (
-        select(Experiment)
-        .where(Experiment.id.in_(normalized_experiment_ids))
-        .options(joinedload(Experiment.pipeline))
-    )
-    result = await session.execute(stmt)
-    experiments = result.unique().scalars().all()
+    repo = ExperimentRepository(session)
+    experiments = await repo.get_with_pipeline_by_ids(normalized_experiment_ids)
     experiments_by_id = {experiment.id: experiment for experiment in experiments}
 
     experiment_contexts: list[dict[str, Any]] = []

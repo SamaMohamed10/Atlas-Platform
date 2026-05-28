@@ -11,12 +11,11 @@ from typing import Final
 
 from fastapi import UploadFile
 from openpyxl import load_workbook
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.ingestion import DatasetListResponse, DatasetSummary, IngestedFileInfo, IngestionResponse
 from app.models.data import Data
-from app.repositories.base import BaseRepository
+from app.repositories.data import DataRepository
 
 ALLOWED_EXTENSIONS: Final[set[str]] = {".csv", ".tsv", ".xlsx"}
 ALLOWED_CONTENT_TYPES: Final[set[str]] = {
@@ -47,12 +46,8 @@ class DatasetPayload:
 
 
 async def list_datasets(session: AsyncSession, scientist_id: int) -> DatasetListResponse:
-    stmt = (
-        select(Data)
-        .where(Data.scientist_id == scientist_id)
-        .order_by(Data.id.desc())
-    )
-    result = await session.execute(stmt)
+    repo = DataRepository(session)
+    records = await repo.list_by_scientist(scientist_id)
     datasets = [
         DatasetSummary(
             data_id=record.id,
@@ -63,7 +58,7 @@ async def list_datasets(session: AsyncSession, scientist_id: int) -> DatasetList
             is_time_series=record.is_time_series,
             is_public=record.is_public,
         )
-        for record in result.scalars().all()
+        for record in records
     ]
     return DatasetListResponse(datasets=datasets)
 
@@ -73,12 +68,8 @@ async def get_dataset_record(
     scientist_id: int,
     data_id: int,
 ) -> Data:
-    stmt = select(Data).where(
-        Data.id == data_id,
-        Data.scientist_id == scientist_id,
-    )
-    result = await session.execute(stmt)
-    record = result.scalar_one_or_none()
+    repo = DataRepository(session)
+    record = await repo.get_by_scientist_and_id(scientist_id, data_id)
     if record is None:
         raise IngestionError("Dataset not found")
     return record
@@ -140,7 +131,7 @@ async def ingest_data_files(
     if metadata_file is not None:
         metadata_result = await _process_upload(metadata_file)
 
-    repo = BaseRepository(session, Data)
+    repo = DataRepository(session)
     record = Data(
         scientist_id=scientist_id,
         sample_id_header=sample_id_header,
