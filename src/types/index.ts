@@ -1,5 +1,5 @@
 import {
-  Sliders, Zap, GitBranch, SlidersHorizontal, FlaskConical, Layers
+  Sliders, Zap, GitBranch, SlidersHorizontal, FlaskConical, Layers, RefreshCw
 } from 'lucide-react';
 
 /**
@@ -65,6 +65,15 @@ export type ColorEntry = {
 
 export const PREPROCESSING_STEP_DEFS: PreprocessingStepDef[] = [
   {
+    type: 'transpose',
+    label: 'Transpose Dataframe',
+    icon: RefreshCw,
+    color: 'emerald',
+    description: 'Swaps samples and features/taxa columns.',
+    detail: 'Swaps rows and columns if the uploaded abundance table lists features as rows and samples as columns.',
+    defaultParams: {}
+  },
+  {
     type: 'drop_empty_samples',
     label: 'Drop Empty Samples',
     icon: SlidersHorizontal,
@@ -89,7 +98,7 @@ export const PREPROCESSING_STEP_DEFS: PreprocessingStepDef[] = [
     color: 'emerald',
     description: 'Removes low-depth samples below a read-count threshold.',
     detail: 'Samples with fewer reads than the minimum threshold are dropped to equalise sequencing effort across samples.',
-    defaultParams: { minReadCount: 10000 }
+    defaultParams: { minReadCount: 10000, readCountCol: '' }
   },
   {
     type: 'prevalence',
@@ -178,8 +187,8 @@ export const PREPROCESSING_STEP_DEFS: PreprocessingStepDef[] = [
     icon: GitBranch,
     color: 'violet',
     description: 'Removes lab-handling artefacts.',
-    detail: 'Median-centering removes technical batch effects.',
-    defaultParams: {}
+    detail: 'Median-centering removes technical batch effects. Requires selecting a batch column from metadata.',
+    defaultParams: { batchCol: '' }
   },
   {
     type: 'custom_filter',

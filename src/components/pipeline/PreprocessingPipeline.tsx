@@ -24,6 +24,27 @@ interface Props {
 
 function makeId() { return Math.random().toString(36).substr(2, 9); }
 
+const PRESET_THEMES: Record<string, { border: string; title: string; tag: string; action: string }> = {
+  cyan: {
+    border: 'border-cyan-950 bg-cyan-950/10 hover:border-cyan-500/40 hover:bg-cyan-950/20',
+    title: 'text-cyan-400 group-hover:text-cyan-300',
+    tag: 'bg-cyan-500/10 text-cyan-400',
+    action: 'text-cyan-500/80'
+  },
+  indigo: {
+    border: 'border-indigo-950 bg-indigo-950/10 hover:border-indigo-500/40 hover:bg-indigo-950/20',
+    title: 'text-indigo-400 group-hover:text-indigo-300',
+    tag: 'bg-indigo-500/10 text-indigo-400',
+    action: 'text-indigo-500/80'
+  },
+  emerald: {
+    border: 'border-emerald-950 bg-emerald-950/10 hover:border-emerald-500/40 hover:bg-emerald-950/20',
+    title: 'text-emerald-400 group-hover:text-emerald-300',
+    tag: 'bg-emerald-500/10 text-emerald-400',
+    action: 'text-emerald-500/80'
+  }
+};
+
 const PRESETS = [
   {
     key: 'clr' as const,
@@ -62,7 +83,7 @@ const PRESETS = [
 // ─── Add-step dropdown categories ─────────────────────────────────────────────
 
 const ADD_CATEGORIES = [
-  { title: 'Basic Filters', types: ['drop_empty_samples', 'drop_empty_features', 'rarefaction', 'prevalence', 'variance_filter', 'custom_filter'] },
+  { title: 'Basic Filters', types: ['transpose', 'drop_empty_samples', 'drop_empty_features', 'rarefaction', 'prevalence', 'variance_filter', 'custom_filter'] },
   { title: 'Compositional Zero Handling', types: ['multiplicative_replacement', 'zero_inflation'] },
   { title: 'Log Transformations & Scaling', types: ['clr_ilr', 'alr_transform', 'ilr_transform', 'log10_transform'] },
   { title: 'Normalisation & Batch', types: ['relative_abundance', 'batch_correction'] },
@@ -138,21 +159,22 @@ export function PreprocessingPipeline({ steps, setSteps, stepStats, validationEr
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mt-4">
           {PRESETS.map(preset => {
             const stepList = preset.steps();
+            const theme = PRESET_THEMES[preset.color] || PRESET_THEMES.cyan;
             return (
               <button key={preset.key} type="button"
                 onClick={() => { setSteps(stepList); if (stepList.length > 0) setExpandedId(stepList[0].id); }}
                 className={cn(
                   'text-left p-3.5 rounded-xl border transition-all duration-300 cursor-pointer flex flex-col justify-between h-full group',
-                  `border-${preset.color}-950 bg-${preset.color}-950/10 hover:border-${preset.color}-500/40 hover:bg-${preset.color}-950/20`
+                  theme.border
                 )}>
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <span className={`text-xs font-semibold text-${preset.color}-400 group-hover:text-${preset.color}-300`}>{preset.label}</span>
-                    <span className={`text-[9px] px-1.5 py-0.5 rounded bg-${preset.color}-500/10 text-${preset.color}-400 font-medium`}>{preset.tag}</span>
+                    <span className={cn('text-xs font-semibold', theme.title)}>{preset.label}</span>
+                    <span className={cn('text-[9px] px-1.5 py-0.5 rounded font-medium', theme.tag)}>{preset.tag}</span>
                   </div>
                   <p className="text-[10px] text-slate-400 leading-relaxed">{preset.desc}</p>
                 </div>
-                <div className={`text-[9px] text-${preset.color}-500/80 font-mono mt-3.5 group-hover:underline`}>
+                <div className={cn('text-[9px] font-mono mt-3.5 group-hover:underline', theme.action)}>
                   Load Preset ({stepList.length} steps) &rarr;
                 </div>
               </button>
@@ -247,8 +269,7 @@ export function PreprocessingPipeline({ steps, setSteps, stepStats, validationEr
       {/* Step cards */}
       <div className="space-y-2.5">
         {steps.map((step, idx) => {
-          const errors = [...(validationErrors[step.id] || [])];
-          if (stepStats[step.id]?.error) errors.push(`Execution error: ${stepStats[step.id].error}`);
+          const errors = validationErrors[step.id] || [];
           return (
             <StepCard
               key={step.id}

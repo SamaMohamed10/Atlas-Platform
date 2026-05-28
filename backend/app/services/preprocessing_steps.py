@@ -2,14 +2,40 @@ import numpy as np
 import pandas as pd
 from typing import Any, Callable
 
-def split_features_and_metadata(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+def split_features_and_metadata(df: pd.DataFrame, meta_df_or_cols: pd.DataFrame | list | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     Splits a combined DataFrame into abundance features and metadata columns.
-    Treats numeric columns as features and non-numeric columns as metadata.
+    Moves string/non-numeric columns to metadata and leaves numeric columns in features,
+    unless they are explicitly specified in the metadata keys.
     """
-    meta_cols = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])]
-    feat_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    meta_keys = set()
+    if meta_df_or_cols is not None:
+        if isinstance(meta_df_or_cols, pd.DataFrame):
+            meta_keys.update(meta_df_or_cols.columns)
+        else:
+            meta_keys.update(meta_df_or_cols)
+
+    meta_cols = []
+    feat_cols = []
+
+    for c in df.columns:
+        c_str = str(c).strip()
+        is_meta = (
+            not pd.api.types.is_numeric_dtype(df[c]) or
+            c in meta_keys or 
+            c_str in meta_keys
+        )
+        
+        if is_meta:
+            meta_cols.append(c)
+        else:
+            feat_cols.append(c)
+
     return df[feat_cols].copy(), df[meta_cols].copy()
+
+
+def apply_transpose(feat: pd.DataFrame, meta: pd.DataFrame, params: dict, df_full: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    return feat.T, meta, {}
 
 
 # ─── Preprocessing Step Helpers ───────────────────────────────────────────────
@@ -75,8 +101,43 @@ def _ilr_transform(df: pd.DataFrame) -> pd.DataFrame:
 
 def apply_rarefaction(feat: pd.DataFrame, meta: pd.DataFrame, params: dict, df_full: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     min_reads = float(params.get("minReadCount", 10_000))
-    keep = feat.sum(axis=1) >= min_reads
-    return feat[keep], meta[keep], {}
+    read_col = params.get("readCountCol")
+    
+    if read_col:
+        if read_col in meta.columns:
+            depths = meta[read_col]
+        elif read_col in feat.columns:
+            depths = feat[read_col]
+        elif read_col in df_full.columns:
+            depths = df_full[read_col]
+        else:
+            depths = feat.sum(axis=1)
+    else:
+        # Check if input appears to be relative abundance
+        row_sums = feat.sum(axis=1)
+        non_zero_sums = row_sums[row_sums > 0]
+        if non_zero_sums.size > 0:
+            if np.allclose(non_zero_sums, 1.0, atol=1e-3) or np.allclose(non_zero_sums, 100.0, atol=1e-1):
+                raise ValueError("Rarefaction requires absolute read counts, but the input data appears to be relative abundance (row sums equal 1 or 100). Please select a read count column from metadata containing raw counts.")
+        depths = row_sums
+        
+    keep = pd.to_numeric(depths, errors='coerce').fillna(0) >= min_reads
+
+    # Calculate extra stats
+    is_relative = False
+    feature_row_sums = feat.sum(axis=1)
+    non_zero_sums = feature_row_sums[feature_row_sums > 0]
+    if non_zero_sums.size > 0:
+        if np.allclose(non_zero_sums, 1.0, atol=1e-3) or np.allclose(non_zero_sums, 100.0, atol=1e-1):
+            is_relative = True
+
+    extra_stats = {
+        "dataType": "Relative Abundance" if is_relative else "Absolute Counts",
+        "meanReadsPerSample": float(depths.mean()) if depths.size > 0 else 0.0,
+        "minReadsPerSample": float(depths.min()) if depths.size > 0 else 0.0,
+    }
+
+    return feat[keep], meta[keep], extra_stats
 
 
 def apply_prevalence(feat: pd.DataFrame, meta: pd.DataFrame, params: dict, df_full: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
@@ -116,7 +177,25 @@ def apply_multiplicative_replacement(feat: pd.DataFrame, meta: pd.DataFrame, par
 
 
 def apply_batch_correction(feat: pd.DataFrame, meta: pd.DataFrame, params: dict, df_full: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
-    return feat - feat.median(axis=0), meta, {}
+    batch_col = params.get("batchCol")
+    if not batch_col:
+        return feat - feat.median(axis=0), meta, {}
+
+    # Locate batch column in metadata or combined dataframe
+    if batch_col in meta.columns:
+        batches = meta[batch_col]
+    elif batch_col in df_full.columns:
+        batches = df_full[batch_col]
+    else:
+        return feat - feat.median(axis=0), meta, {}
+
+    # Perform batch-wise median centering
+    adjusted = feat.copy()
+    for batch_val in batches.unique():
+        mask = (batches == batch_val)
+        if mask.any():
+            adjusted.loc[mask] = adjusted.loc[mask] - adjusted.loc[mask].median(axis=0)
+    return adjusted, meta, {}
 
 
 def apply_custom_filter(feat: pd.DataFrame, meta: pd.DataFrame, params: dict, df_full: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
@@ -188,9 +267,22 @@ def apply_variance_filter(feat: pd.DataFrame, meta: pd.DataFrame, params: dict, 
 
 def apply_relative_abundance(feat: pd.DataFrame, meta: pd.DataFrame, params: dict, df_full: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     row_sums = feat.sum(axis=1)
-    row_sums = np.where(row_sums == 0, 1.0, row_sums)
-    feat = feat.div(row_sums, axis=0)
-    return feat, meta, {}
+    non_zero_sums = row_sums[row_sums > 0]
+    is_relative = False
+    if non_zero_sums.size > 0:
+        if np.allclose(non_zero_sums, 1.0, atol=1e-3) or np.allclose(non_zero_sums, 100.0, atol=1e-1):
+            is_relative = True
+            raise ValueError("Input data is already normalized to relative abundance (row sums equal 1 or 100).")
+
+    row_sums_div = np.where(row_sums == 0, 1.0, row_sums)
+    feat_new = feat.div(row_sums_div, axis=0)
+
+    extra_stats = {
+        "dataType": "Absolute Counts",
+        "meanReadsPerSample": float(row_sums.mean()) if row_sums.size > 0 else 0.0,
+        "minReadsPerSample": float(row_sums.min()) if row_sums.size > 0 else 0.0,
+    }
+    return feat_new, meta, extra_stats
 
 
 def apply_log10_transform(feat: pd.DataFrame, meta: pd.DataFrame, params: dict, df_full: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
@@ -216,4 +308,5 @@ PREPROCESSING_REGISTRY: dict[str, Callable[[pd.DataFrame, pd.DataFrame, dict, pd
     "variance_filter": apply_variance_filter,
     "relative_abundance": apply_relative_abundance,
     "log10_transform": apply_log10_transform,
+    "transpose": apply_transpose,
 }
