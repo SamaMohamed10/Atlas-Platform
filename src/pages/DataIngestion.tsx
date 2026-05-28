@@ -159,7 +159,7 @@ export function DataIngestion() {
 
   const abundanceFile = files.find(f => f.type === 'abundance');
   const metadataFile  = files.find(f => f.type === 'metadata');
-  const mappingReady  = sampleIdColumn.length > 0 && patientIdColumn.length > 0 && sampleIdColumn !== patientIdColumn;
+  const mappingReady  = !metadataFile || (sampleIdColumn.length > 0 && patientIdColumn.length > 0 && sampleIdColumn !== patientIdColumn);
 
   // ── Parse metadata columns client-side ────────────────────────────────────
   const loadMetadataColumns = useCallback(async (file: File) => {
@@ -226,14 +226,15 @@ export function DataIngestion() {
     setUploadError(null);
     if (!accessToken) { setUploadError('Please sign in to upload datasets.'); return false; }
     if (!abundanceFile?.file) { setUploadError('Please upload the abundance table.'); return false; }
-    if (!metadataFile?.file) { setUploadError('Please upload the metadata file.'); return false; }
     if (!mappingReady) { setUploadError('Select both Sample ID and Patient ID columns.'); return false; }
 
     setUploading(true);
     try {
       const form = new FormData();
       form.append('data_file', abundanceFile.file);
-      form.append('metadata_file', metadataFile.file);
+      if (metadataFile?.file) {
+        form.append('metadata_file', metadataFile.file);
+      }
       form.append('sample_id_header', sampleIdColumn);
       form.append('patient_id_header', patientIdColumn);
       form.append('is_time_series', String(isTimeSeries));
@@ -464,7 +465,7 @@ export function DataIngestion() {
                   <Badge variant="blue">Metadata File</Badge>
                 </Card>
               ) : (
-                <DropZone type="metadata" label="Sample Metadata" onDrop={addFile} />
+                <DropZone type="metadata" label="Sample Metadata (Optional)" onDrop={addFile} />
               )}
             </div>
 
@@ -733,18 +734,22 @@ export function DataIngestion() {
                         </div>
                       </button>
                     </div>
+
+                    {/* Sample metadata block removed per user request */}
                   </div>
                 </div>
               </CardBody>
             </Card>
             <div className="flex items-center justify-between">
               <Button variant="ghost" size="sm" onClick={() => setCurrentStep(1)}>← Back</Button>
-              <Button variant="primary" size="sm" icon={<ChevronRight size={14} />} onClick={() => setCurrentStep(3)}>
+              <Button variant="primary" size="sm" icon={<ChevronRight size={14} />} disabled={!mappingReady} onClick={() => setCurrentStep(3)}>
                 Validate Dataset
               </Button>
             </div>
           </div>
         )}
+
+        {/* ── Step 3: Validate & Save ─────────────────────────────────────── */}
 
         {/* ── Step 3: Validate & Save ─────────────────────────────────────── */}
         {currentStep === 3 && (
@@ -766,13 +771,15 @@ export function DataIngestion() {
                 <div className="flex items-center gap-2">
                   <CheckCircle size={18} className="text-emerald-400" />
                   <p className="text-sm font-semibold text-emerald-300">Pre-upload Checks</p>
+
+                        {/* Metadata file display removed from Validate & Save per user request */}
+
                 </div>
               </CardHeader>
               <CardBody>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {[
                     { label: 'Abundance file', detail: abundanceFile?.name ?? 'Not uploaded', ok: Boolean(abundanceFile) },
-                    { label: 'Metadata file', detail: metadataFile?.name ?? 'Optional — not uploaded', ok: true },
                     { label: 'Sample ID column', detail: sampleIdColumn || 'Not set', ok: Boolean(sampleIdColumn) },
                     { label: 'Subject ID column', detail: patientIdColumn || 'Not set', ok: Boolean(patientIdColumn) },
                     { label: 'Column conflict', detail: sampleIdColumn !== patientIdColumn ? 'No conflict' : 'Conflict!', ok: sampleIdColumn !== patientIdColumn },

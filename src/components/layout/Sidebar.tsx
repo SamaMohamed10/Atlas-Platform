@@ -19,9 +19,9 @@ const navItems = [
     group: 'WORKSPACE',
     items: [
       { path: '/', label: 'Dashboard', icon: LayoutDashboard },
-      { path: '/ingest', label: 'Data Ingestion', icon: Upload, badge: '1' },
-      { path: '/pipeline', label: 'Pipeline Builder', icon: Sliders, badge: '2' },
-      { path: '/evaluation', label: 'Evaluation', icon: BarChart3, badge: '3' },
+      { path: '/ingest', label: 'Data Ingestion', icon: Upload },
+      { path: '/pipeline', label: 'Pipeline Builder', icon: Sliders },
+      { path: '/evaluation', label: 'Evaluation', icon: BarChart3 },
     ],
   },
   {
