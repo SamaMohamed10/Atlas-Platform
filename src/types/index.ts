@@ -21,14 +21,6 @@ export type NavItem = {
   badge?: string;
 };
 
-export type PipelineStep =
-  | 'clr_ilr'
-  | 'zero_inflation'
-  | 'batch_correction'
-  | 'rarefaction'
-  | 'prevalence'
-  | 'phylogenetic_ilr';
-
 export type ModelCategory =
   | 'supervised'
   | 'unsupervised'
