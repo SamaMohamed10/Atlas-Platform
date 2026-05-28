@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
 from app.core.auth import get_current_scientist
 from app.core.database import get_db_session
@@ -38,9 +39,11 @@ from app.domain.pipeline import (
     PipelineItem,
     PipelineDetailResponse,
     UpdatePipelineRequest,
+    RunFromPipelineRequest,
 )
 from app.models.pipeline import Pipeline
 from app.models.experiment import Experiment
+from app.models.data import Data
 from app.models.scientist import Scientist
 from app.repositories.data import DataRepository
 from app.repositories.experiments import ExperimentRepository
@@ -572,6 +575,30 @@ async def list_experiments(
 
 
 @router.get(
+    "/",
+    response_model=list[PipelineItem],
+    summary="List saved pipelines for the current scientist",
+)
+async def list_pipelines(
+    current_scientist: Scientist = Depends(get_current_scientist),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[PipelineItem]:
+    pipeline_repo = PipelineRepository(db_session)
+    pipelines = await pipeline_repo.list_by_scientist(current_scientist.id)
+    items = [
+        PipelineItem(
+            pipeline_id=p.id,
+            name=p.name or "",
+            model_type=p.model_used,
+            hyperparameters=p.hyper_parameters,
+            operations_queue=p.operations_queue,
+        )
+        for p in pipelines
+    ]
+    return items
+
+
+@router.get(
     "/experiments/{experiment_id}",
     response_model=ExperimentListItem,
     summary="Get a single experiment by ID",
@@ -706,6 +733,101 @@ async def get_pipeline(
     )
 
     return PipelineDetailResponse(pipeline=pipeline_item, experiments=items)
+
+
+
+@router.post(
+    "/{pipeline_id}/run",
+    response_model=RunExperimentResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Run an experiment using an existing pipeline's configuration",
+)
+async def run_from_pipeline(
+    pipeline_id: int,
+    request: RunFromPipelineRequest,
+    current_scientist: Scientist = Depends(get_current_scientist),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> RunExperimentResponse:
+    data_repo = DataRepository(db_session)
+    pipeline_repo = PipelineRepository(db_session)
+    experiment_repo = ExperimentRepository(db_session)
+
+    pipeline = await pipeline_repo.get_by_id(pipeline_id)
+    if pipeline is None:
+        raise HTTPException(status_code=404, detail="Pipeline not found.")
+    if pipeline.scientist_id != current_scientist.id:
+        raise HTTPException(status_code=403, detail="You cannot run an experiment on a pipeline that does not belong to you.")
+
+    data_record = await data_repo.get_by_scientist_and_id(current_scientist.id, request.data_id)
+    if data_record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Dataset {request.data_id} not found for this scientist.")
+
+    # Reject duplicate experiment name for this scientist
+    existing_experiments = await experiment_repo.list_by_scientist(current_scientist.id)
+    if any((e.name or '').lower() == request.experiment_name.lower() for e in existing_experiments):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Experiment name '{request.experiment_name}' already exists.")
+
+    # Run using pipeline's stored configuration
+    try:
+        t0 = time.perf_counter()
+        metrics_dict, model_category = await run_experiment_pipeline(
+            data_record=data_record,
+            preprocessing_steps=pipeline.operations_queue or [],
+            model_category="",
+            model_type=pipeline.model_used or "",
+            hyperparameters=pipeline.hyper_parameters or {},
+            target_column=request.target_column,
+            group_column=request.group_column,
+        )
+
+        elapsed = time.perf_counter() - t0
+        exp_status = "completed"
+    except Exception as exc:
+        logger.exception("Experiment failed: %s", exc)
+        metrics_dict = {"error": str(exc)}
+        model_category = ""
+        elapsed = 0.0
+        exp_status = "failed"
+
+    # Persist experiment result associated with existing pipeline
+    experiment = Experiment(
+        pipeline_id=pipeline.id,
+        results_type=pipeline.model_used or "",
+        name=request.experiment_name,
+        is_public=request.is_public,
+        results=json.dumps(
+            {
+                "status": exp_status,
+                "model_category": model_category,
+                "model_type": pipeline.model_used,
+                "is_public": request.is_public,
+                "preprocessing_steps": pipeline.operations_queue,
+                "experiment_name": request.experiment_name,
+                "metrics": metrics_dict,
+                "duration_seconds": elapsed,
+                "created_at": datetime.now(tz=timezone.utc).isoformat(),
+            }
+        ),
+    )
+    await experiment_repo.add(experiment)
+
+    metrics = _dict_to_metrics(metrics_dict)
+
+    return RunExperimentResponse(
+        experiment_id=experiment.id,
+        pipeline_id=pipeline.id,
+        experiment_name=request.experiment_name,
+        status=exp_status,
+        model_type=pipeline.model_used or "",
+        is_public=request.is_public,
+        model_category=model_category or "",
+        preprocessing_steps=pipeline.operations_queue or [],
+        metrics=metrics,
+        message=(
+            f"Experiment '{request.experiment_name}' completed in {elapsed:.1f}s." if exp_status == "completed" else f"Experiment failed: {metrics_dict.get('error', 'Unknown error')}"
+        ),
+        created_at=datetime.now(tz=timezone.utc).isoformat(),
+    )
 
 
 @router.patch(

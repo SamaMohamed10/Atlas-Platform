@@ -10,6 +10,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { cn } from '../utils/cn';
 import { useAuthStore } from '../store/authStore';
+import { deleteExperiment } from '../services/api';
 
 
 const statusIcon = (status: string) => {
@@ -63,7 +64,7 @@ function ConfirmModal({ open, title, description, confirmLabel, onConfirm, onClo
         <p className="text-xs text-slate-500 mb-4">{description}</p>
         <div className="flex items-center justify-end gap-2 mt-5">
           <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
-          <Button variant="danger" size="sm" onClick={onConfirm}>
+          <Button variant="danger" size="sm" onClick={onConfirm} loading={deleteBusy} disabled={deleteBusy}>
             {confirmLabel}
           </Button>
         </div>
@@ -82,6 +83,7 @@ export function Dashboard() {
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const selectedExperiment = experiments.find(exp => exp.id === selectedExperimentId) ?? experiments[0];
 
@@ -152,11 +154,23 @@ export function Dashboard() {
     };
   }, [accessToken]);
 
-  const handleDelete = (id: string) => {
-    const next = experiments.filter(exp => exp.id !== id);
-    setExperiments(next);
-    setPublishedIds(prev => prev.filter(item => item !== id));
-    if (selectedExperimentId === id) setSelectedExperimentId(next[0]?.id ?? null);
+  const handleDelete = async (id: string) => {
+    const exp = experiments.find(item => item.id === id);
+    if (!exp) return;
+
+    setDeleteBusy(true);
+    setLoadError(null);
+    try {
+      await deleteExperiment(exp.apiId);
+      const next = experiments.filter(item => item.id !== id);
+      setExperiments(next);
+      setPublishedIds(prev => prev.filter(item => item !== id));
+      if (selectedExperimentId === id) setSelectedExperimentId(next[0]?.id ?? null);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to delete experiment.');
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   const handlePublish = (id: string) => {
@@ -297,9 +311,10 @@ export function Dashboard() {
         onClose={() => setConfirmDeleteOpen(false)}
         onConfirm={() => {
           if (!pendingDeleteId) return;
-          handleDelete(pendingDeleteId);
-          setConfirmDeleteOpen(false);
-          setPendingDeleteId(null);
+          void handleDelete(pendingDeleteId).finally(() => {
+            setConfirmDeleteOpen(false);
+            setPendingDeleteId(null);
+          });
         }}
       />
     </PageLayout>

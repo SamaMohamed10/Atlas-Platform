@@ -1,6 +1,5 @@
-import { Bell, Menu, Search, Play } from 'lucide-react';
+import { Menu, Play } from 'lucide-react';
 import { Button } from '../ui/Button';
-import { Badge } from '../ui/Badge';
 import { useLayout } from './LayoutContext';
 
 type Props = {
@@ -30,25 +29,6 @@ export function TopBar({ title, subtitle, actions }: Props) {
       </div>
 
       <div className="flex items-center gap-3">
-        {/* Search */}
-        <div className="relative hidden md:flex items-center">
-          <Search size={14} className="absolute left-3 text-slate-600" />
-          <input
-            type="text"
-            placeholder="Search taxa, experiments..."
-            className="pl-8 pr-4 py-1.5 text-xs bg-slate-900/60 border border-slate-800 rounded-lg text-slate-400 placeholder:text-slate-700 focus:outline-none focus:border-slate-700 w-52"
-          />
-        </div>
-
-        {/* Pipeline status */}
-        <Badge variant="emerald" dot>Pipeline Ready</Badge>
-
-        {/* Notification */}
-        <button className="relative w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-300 hover:bg-slate-800/60 transition-colors">
-          <Bell size={16} />
-          <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-cyan-400" />
-        </button>
-
         {/* Run button */}
         {actions ?? (
           <Button variant="primary" size="sm" icon={<Play size={13} />}>

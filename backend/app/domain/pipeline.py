@@ -84,6 +84,14 @@ class RunExperimentResponse(BaseModel):
     created_at: str
 
 
+class RunFromPipelineRequest(BaseModel):
+    experiment_name: str = Field(..., min_length=1)
+    data_id: int = Field(...)
+    is_public: bool = Field(default=False)
+    target_column: str | None = Field(default=None)
+    group_column: str | None = Field(default=None)
+
+
 class UpdateExperimentRequest(BaseModel):
     experiment_name: str | None = Field(
         default=None,

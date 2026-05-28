@@ -34,6 +34,17 @@ async function handleResponse<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+async function handleNoContent(res: Response): Promise<void> {
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { detail?: string };
+      if (body?.detail) msg = String(body.detail);
+    } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+}
+
 // ─── Ingestion ────────────────────────────────────────────────────────────────
 
 export type IngestedFileInfo = {
@@ -145,6 +156,19 @@ export type ExperimentItem = {
   duration_seconds: number | null;
 };
 
+export type PipelineItem = {
+  pipeline_id: number;
+  name: string;
+  model_type: string | null;
+  hyperparameters: Record<string, unknown> | null;
+  operations_queue: string[] | null;
+};
+
+export type PipelineDetailResponse = {
+  pipeline: PipelineItem;
+  experiments: ExperimentItem[];
+};
+
 export type RunExperimentRequest = {
   experiment_name: string;
   data_id: number;
@@ -154,9 +178,47 @@ export type RunExperimentRequest = {
   hyperparameters?: Record<string, unknown>;
   target_column?: string;
   group_column?: string;
+  is_public?: boolean;
 };
 
 export type RunExperimentResponse = ExperimentItem & { message: string };
+
+export type SaveOrRunRequest = {
+  pipeline_name?: string | null;
+  experiment_name?: string | null;
+  data_id?: number | null;
+  preprocessing_steps?: string[];
+  model_category?: string | null;
+  model_type?: string | null;
+  is_public?: boolean;
+  hyperparameters?: Record<string, unknown> | null;
+  target_column?: string | null;
+  group_column?: string | null;
+};
+
+export type SaveOrRunResponse = {
+  pipeline: PipelineItem;
+  experiment: RunExperimentResponse | null;
+  message: string;
+};
+
+export type UpdateExperimentRequest = {
+  experiment_name?: string | null;
+  is_public?: boolean | null;
+};
+
+export type UpdateExperimentResponse = {
+  experiment: ExperimentItem;
+  message: string;
+  pipeline_hyperparameters?: Record<string, unknown> | null;
+};
+
+export type UpdatePipelineRequest = {
+  pipeline_name?: string | null;
+  model_type?: string | null;
+  hyperparameters?: Record<string, unknown> | null;
+  operations_queue?: string[] | null;
+};
 
 export async function runExperiment(req: RunExperimentRequest): Promise<RunExperimentResponse> {
   const res = await fetch(`${BASE}/pipelines/run-experiment`, {
@@ -165,6 +227,80 @@ export async function runExperiment(req: RunExperimentRequest): Promise<RunExper
     body: JSON.stringify(req),
   });
   return handleResponse<RunExperimentResponse>(res);
+}
+
+export async function saveOrRunPipeline(req: SaveOrRunRequest): Promise<SaveOrRunResponse> {
+  const res = await fetch(`${BASE}/pipelines/save-or-run`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(req),
+  });
+  return handleResponse<SaveOrRunResponse>(res);
+}
+
+export async function fetchPipeline(id: number): Promise<PipelineDetailResponse> {
+  const res = await fetch(`${BASE}/pipelines/${id}`, {
+    headers: authHeaders(),
+  });
+  return handleResponse<PipelineDetailResponse>(res);
+}
+
+export async function fetchPipelines(): Promise<PipelineItem[]> {
+  const res = await fetch(`${BASE}/pipelines/`, {
+    headers: authHeaders(),
+  });
+  return handleResponse<PipelineItem[]>(res);
+}
+
+export type RunFromPipelineRequest = {
+  experiment_name: string;
+  data_id: number;
+  is_public?: boolean;
+  target_column?: string | null;
+  group_column?: string | null;
+};
+
+export async function runExperimentOnPipeline(pipelineId: number, req: RunFromPipelineRequest): Promise<RunExperimentResponse> {
+  const res = await fetch(`${BASE}/pipelines/${pipelineId}/run`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(req),
+  });
+  return handleResponse<RunExperimentResponse>(res);
+}
+
+export async function updateExperiment(id: number, req: UpdateExperimentRequest): Promise<UpdateExperimentResponse> {
+  const res = await fetch(`${BASE}/pipelines/experiments/${id}`, {
+    method: 'PATCH',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(req),
+  });
+  return handleResponse<UpdateExperimentResponse>(res);
+}
+
+export async function updatePipeline(id: number, req: UpdatePipelineRequest): Promise<PipelineItem> {
+  const res = await fetch(`${BASE}/pipelines/${id}`, {
+    method: 'PATCH',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(req),
+  });
+  return handleResponse<PipelineItem>(res);
+}
+
+export async function deleteExperiment(id: number): Promise<void> {
+  const res = await fetch(`${BASE}/pipelines/experiments/${id}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  return handleNoContent(res);
+}
+
+export async function deletePipeline(id: number): Promise<void> {
+  const res = await fetch(`${BASE}/pipelines/${id}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  return handleNoContent(res);
 }
 
 export async function fetchDatasetColumns(datasetId: number): Promise<DatasetColumn[]> {
