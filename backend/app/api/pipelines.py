@@ -102,18 +102,11 @@ async def preview_preprocessing(
         # Apply preprocessing sequentially while collecting stats
         df_curr = df_joined.copy()
         
-        _meta_numeric = {"Age", "BMI", "SSPG"}
-        meta_cols = [c for c in df_curr.columns if not pd.api.types.is_numeric_dtype(df_curr[c]) or c in _meta_numeric]
-        feat_cols = [c for c in df_curr.columns if pd.api.types.is_numeric_dtype(df_curr[c]) and c not in _meta_numeric]
+        from app.services.preprocessing_steps import PREPROCESSING_REGISTRY, split_features_and_metadata
 
-        feat = df_curr[feat_cols].copy()
-        meta = df_curr[meta_cols].copy()
+        feat, meta = split_features_and_metadata(df_curr, meta)
 
         step_stats = []
-        
-        from app.services.pipeline_runner import (
-            _clr_transform, _alr_transform, _ilr_transform, _multiplicative_replacement
-        )
 
         for step in (request.preprocessing_steps or []):
             if not isinstance(step, dict):
@@ -139,110 +132,13 @@ async def preview_preprocessing(
             error_msg = None
 
             try:
-                if step_type == "rarefaction":
-                    min_reads = float(step_params.get("minReadCount", 10_000))
-                    keep = feat.sum(axis=1) >= min_reads
-                    feat, meta = feat[keep], meta[keep]
-
-                elif step_type == "prevalence":
-                    prev_type = step_params.get("prevalenceType", "percentage")
-                    if prev_type == "percentage":
-                        min_pct = float(step_params.get("minPrevalencePct", 10)) / 100.0
-                        prev = (feat > 0).mean(axis=0)
-                        feat = feat.loc[:, prev >= min_pct]
-                    else:
-                        min_count = int(step_params.get("minPrevalenceCount", 5))
-                        prev_count = (feat > 0).sum(axis=0)
-                        feat = feat.loc[:, prev_count >= min_count]
-
-                elif step_type == "clr_ilr":
-                    feat = _clr_transform(feat)
-
-                elif step_type == "alr_transform":
-                    ref_col = step_params.get("referenceCol")
-                    feat = _alr_transform(feat, ref_col)
-
-                elif step_type == "ilr_transform":
-                    feat = _ilr_transform(feat)
-
-                elif step_type == "zero_inflation":
-                    epsilon = float(step_params.get("epsilon", 1e-6))
-                    feat = feat + epsilon
-
-                elif step_type == "multiplicative_replacement":
-                    delta = float(step_params.get("delta", 1e-6))
-                    feat = _multiplicative_replacement(feat, delta)
-
-                elif step_type == "batch_correction":
-                    feat = feat - feat.median(axis=0)
-
-                elif step_type == "custom_filter":
-                    col = step_params.get("column")
-                    op = step_params.get("operator", "==")
-                    val = step_params.get("value")
-                    if col:
-                        target_series = None
-                        if col in feat.columns:
-                            target_series = feat[col]
-                        elif col in meta.columns:
-                            target_series = meta[col]
-                        elif col in df_joined.columns:
-                            target_series = df_joined[col]
-
-                        if target_series is not None:
-                            try:
-                                if pd.api.types.is_numeric_dtype(target_series):
-                                    val_coerced = float(val) if val is not None and val != "" else 0.0
-                                else:
-                                    val_coerced = str(val)
-                            except ValueError:
-                                val_coerced = str(val)
-
-                            if op == "==":
-                                keep = target_series == val_coerced
-                            elif op == "!=":
-                                keep = target_series != val_coerced
-                            elif op == "<":
-                                keep = target_series < float(val_coerced)
-                            elif op == ">":
-                                keep = target_series > float(val_coerced)
-                            elif op == "<=":
-                                keep = target_series <= float(val_coerced)
-                            elif op == ">=":
-                                keep = target_series >= float(val_coerced)
-                            elif op == "contains":
-                                keep = target_series.astype(str).str.contains(str(val), case=False, na=False)
-                            else:
-                                keep = pd.Series(True, index=target_series.index)
-
-                            keep = keep.reindex(feat.index, fill_value=False)
-                            feat, meta = feat[keep], meta[keep]
-
-                elif step_type == "drop_empty_samples":
-                    empty_samples = (feat == 0).all(axis=1)
-                    dropped_indices = list(feat.index[empty_samples])
-                    extra["dropped_ids"] = [str(x) for x in dropped_indices]
-                    feat = feat.loc[~empty_samples]
-                    meta = meta.loc[~empty_samples]
-
-                elif step_type == "drop_empty_features":
-                    empty_features = (feat == 0).all(axis=0)
-                    extra["dropped_feature_count"] = int(empty_features.sum())
-                    feat = feat.loc[:, ~empty_features]
-
-                elif step_type == "variance_filter":
-                    min_var = float(step_params.get("minVariance", 1e-4))
-                    var_series = feat.var(axis=0)
-                    feat = feat.loc[:, var_series >= min_var]
-
-                elif step_type == "relative_abundance":
-                    row_sums = feat.sum(axis=1)
-                    row_sums = np.where(row_sums == 0, 1.0, row_sums)
-                    feat = feat.div(row_sums, axis=0)
-
-                elif step_type == "log10_transform":
-                    pseudo = float(step_params.get("pseudo_count", 1.0))
-                    feat = np.log10(feat + pseudo)
+                step_func = PREPROCESSING_REGISTRY.get(step_type)
+                if step_func:
+                    feat, meta, step_extra = step_func(feat, meta, step_params, df_joined)
+                    if step_extra:
+                        extra.update(step_extra)
+                else:
+                    raise ValueError(f"Unknown step type: {step_type}")
             except Exception as e:
                 error_msg = str(e)
 
@@ -262,23 +158,11 @@ async def preview_preprocessing(
         
         def _get_preview(df_subset: pd.DataFrame) -> dict:
             cols = [str(c) for c in df_subset.columns]
-            df_head = df_subset.head(10).copy()
+            df_head = df_subset.head(50).copy()
+            df_head = df_head.replace([np.inf, -np.inf], ["inf", "-inf"]).astype(object)
+            df_head = df_head.where(df_head.notnull(), None)
             rows = df_head.to_dict(orient="records")
-            cleaned_rows = []
-            for row in rows:
-                cleaned_row = {}
-                for k, v in row.items():
-                    if isinstance(v, float):
-                        if math.isnan(v):
-                            cleaned_row[k] = None
-                        elif math.isinf(v):
-                            cleaned_row[k] = "inf" if v > 0 else "-inf"
-                        else:
-                            cleaned_row[k] = v
-                    else:
-                        cleaned_row[k] = v
-                cleaned_rows.append(cleaned_row)
-            return {"columns": cols, "rows": cleaned_rows}
+            return {"columns": cols, "rows": rows}
 
         return {
             "before": {"shape": shape_before, "preview": _get_preview(df_joined)},

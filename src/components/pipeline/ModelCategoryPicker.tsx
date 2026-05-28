@@ -1,11 +1,11 @@
 import { BrainCircuit, Sliders } from 'lucide-react';
-import { Card } from '../../components/ui/Card';
-import { Slider } from '../../components/ui/Slider';
-import { Toggle } from '../../components/ui/Toggle';
-import { Badge } from '../../components/ui/Badge';
+import { Card } from '../ui/Card';
+import { Slider } from '../ui/Slider';
+import { Toggle } from '../ui/Toggle';
+import { Badge } from '../ui/Badge';
 import { cn } from '../../utils/cn';
 import { MODEL_CATEGORIES, type ModelCategoryConfig } from './modelConfig';
-import { colorMap } from './types';
+import { colorMap } from '../../types';
 
 interface Props {
   selectedCategoryId: ModelCategoryConfig['id'];

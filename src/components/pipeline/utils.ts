@@ -3,6 +3,11 @@
 
 export function getPythonCodeSnippet(type: string, params: Record<string, unknown>): string {
   switch (type) {
+    case 'transpose':
+      return `# Transpose Dataframe
+# Swaps rows and columns (samples vs features)
+df = df.T`;
+
     case 'drop_empty_samples':
       return `# Drop Empty Samples
 # Removes rows where the sum of features is zero
