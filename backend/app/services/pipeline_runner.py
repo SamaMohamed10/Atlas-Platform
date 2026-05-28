@@ -206,6 +206,7 @@ from app.services.preprocessing_steps import (
     _multiplicative_replacement,
     _alr_transform,
     _ilr_transform,
+    split_features_and_metadata,
 )
 
 def _apply_preprocessing(
@@ -214,13 +215,7 @@ def _apply_preprocessing(
     if not steps:
         return df.copy()
 
-    # Meta cols are non-numeric + known numeric meta
-    _meta_numeric = {"Age", "BMI", "SSPG"}
-    meta_cols = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c]) or c in _meta_numeric]
-    feat_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c]) and c not in _meta_numeric]
-
-    feat = df[feat_cols].copy()
-    meta = df[meta_cols].copy()
+    feat, meta = split_features_and_metadata(df)
 
     for step in steps:
         if isinstance(step, str):

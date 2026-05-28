@@ -2,6 +2,16 @@ import numpy as np
 import pandas as pd
 from typing import Any, Callable
 
+def split_features_and_metadata(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Splits a combined DataFrame into abundance features and metadata columns.
+    Treats numeric columns as features and non-numeric columns as metadata.
+    """
+    meta_cols = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])]
+    feat_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    return df[feat_cols].copy(), df[meta_cols].copy()
+
+
 # ─── Preprocessing Step Helpers ───────────────────────────────────────────────
 
 def _clr_transform(df: pd.DataFrame) -> pd.DataFrame:

@@ -102,16 +102,11 @@ async def preview_preprocessing(
         # Apply preprocessing sequentially while collecting stats
         df_curr = df_joined.copy()
         
-        _meta_numeric = {"Age", "BMI", "SSPG"}
-        meta_cols = [c for c in df_curr.columns if not pd.api.types.is_numeric_dtype(df_curr[c]) or c in _meta_numeric]
-        feat_cols = [c for c in df_curr.columns if pd.api.types.is_numeric_dtype(df_curr[c]) and c not in _meta_numeric]
+        from app.services.preprocessing_steps import PREPROCESSING_REGISTRY, split_features_and_metadata
 
-        feat = df_curr[feat_cols].copy()
-        meta = df_curr[meta_cols].copy()
+        feat, meta = split_features_and_metadata(df_curr)
 
         step_stats = []
-        
-        from app.services.preprocessing_steps import PREPROCESSING_REGISTRY
 
         for step in (request.preprocessing_steps or []):
             if not isinstance(step, dict):
