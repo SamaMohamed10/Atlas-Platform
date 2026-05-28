@@ -34,6 +34,8 @@ class DatasetItem(BaseModel):
     column_count: int | None
     is_time_series: bool
     is_public: bool
+    abundance_type: str
+    is_transposed: bool
     sample_id_header: str | None
     patient_id_header: str | None
 
@@ -46,6 +48,8 @@ class DatasetSummary(BaseModel):
     column_count: int | None
     is_time_series: bool
     is_public: bool
+    abundance_type: str
+    is_transposed: bool
 
 
 class DatasetListResponse(BaseModel):

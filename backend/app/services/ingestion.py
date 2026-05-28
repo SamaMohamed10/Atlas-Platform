@@ -43,6 +43,9 @@ class DatasetPayload:
     row_count: int | None
     column_count: int | None
     is_time_series: bool
+    is_public: bool
+    abundance_type: str
+    is_transposed: bool
 
 
 async def list_datasets(session: AsyncSession, scientist_id: int) -> DatasetListResponse:
@@ -57,6 +60,8 @@ async def list_datasets(session: AsyncSession, scientist_id: int) -> DatasetList
             column_count=record.data_column_count,
             is_time_series=record.is_time_series,
             is_public=record.is_public,
+            abundance_type=record.abundance_type,
+            is_transposed=record.is_transposed,
         )
         for record in records
     ]
@@ -93,6 +98,9 @@ async def get_dataset_payload(
         row_count=record.data_row_count,
         column_count=record.data_column_count,
         is_time_series=record.is_time_series,
+        is_public=record.is_public,
+        abundance_type=record.abundance_type,
+        is_transposed=record.is_transposed,
     )
 
 
@@ -124,6 +132,8 @@ async def ingest_data_files(
     patient_id_header: str | None,
     is_time_series: bool,
     is_public: bool = False,
+    abundance_type: str = "relative",
+    is_transposed: bool = False,
 ) -> IngestionResponse:
     data_result = await _process_upload(data_file)
     metadata_result: ProcessedFileResult | None = None
@@ -138,6 +148,8 @@ async def ingest_data_files(
         patient_id_header=patient_id_header,
         is_time_series=is_time_series,
         is_public=is_public,
+        abundance_type=abundance_type,
+        is_transposed=is_transposed,
         data_file_path=data_result.file_name,
         data_storage_provider="database",
         data_integrity_hash=data_result.integrity_hash,

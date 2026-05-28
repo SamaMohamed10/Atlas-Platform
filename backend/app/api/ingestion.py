@@ -25,6 +25,7 @@ from fastapi import (
     UploadFile,
     status,
 )
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_scientist
@@ -39,7 +40,6 @@ from app.models.data import Data
 from app.models.scientist import Scientist
 from app.repositories.data import DataRepository
 from app.repositories.experiments import ExperimentRepository
-from app.repositories.pipelines import PipelineRepository
 
 logger = logging.getLogger(__name__)
 
@@ -64,9 +64,14 @@ async def upload_dataset(
     patient_id_header: str | None = Form(None),
     is_time_series: bool = Form(False),
     is_public: bool = Form(False),
+    abundance_type: str = Form("relative"),
+    is_transposed: bool = Form(False),
     current_scientist: Scientist = Depends(get_current_scientist),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> IngestionResponse:
+    if abundance_type not in {"relative", "absolute"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="abundance_type must be 'relative' or 'absolute'.")
+
     # Validate abundance file extension
     data_ext = _ext(data_file.filename or "")
     if data_ext not in _ALLOWED_ABUNDANCE_EXTS:
@@ -131,6 +136,8 @@ async def upload_dataset(
         patient_id_header=patient_id_header or "SubjectID",
         is_time_series=is_time_series,
         is_public=is_public,
+        abundance_type=abundance_type,
+        is_transposed=is_transposed,
     )
     await DataRepository(db_session).add(record)
 
@@ -161,6 +168,8 @@ async def get_datasets(
                 column_count=r.data_column_count,
                 is_time_series=r.is_time_series,
                 is_public=r.is_public,
+                abundance_type=r.abundance_type,
+                is_transposed=r.is_transposed,
                 sample_id_header=r.sample_id_header,
                 patient_id_header=r.patient_id_header,
             )
@@ -172,7 +181,7 @@ async def get_datasets(
 @router.delete(
     "/{data_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Delete an uploaded dataset and related pipelines",
+    summary="Delete an uploaded dataset and dependent experiments",
 )
 async def delete_dataset(
     data_id: int,
@@ -180,7 +189,6 @@ async def delete_dataset(
     db_session: AsyncSession = Depends(get_db_session),
 ) -> None:
     data_repo = DataRepository(db_session)
-    pipeline_repo = PipelineRepository(db_session)
     experiment_repo = ExperimentRepository(db_session)
 
     record = await data_repo.get_by_id(data_id)
@@ -189,13 +197,9 @@ async def delete_dataset(
     if record.scientist_id != current_scientist.id:
         raise HTTPException(status_code=403, detail="You cannot delete a dataset that does not belong to you.")
 
-    pipelines = await pipeline_repo.list_by_data_id(record.id)
-
-    for pipeline in pipelines:
-        experiments = await experiment_repo.list_by_pipeline_id(pipeline.id)
-        for experiment in experiments:
-            await experiment_repo.delete(experiment)
-        await pipeline_repo.delete(pipeline)
+    experiments = await experiment_repo.list_by_data_id(record.id)
+    for experiment in experiments:
+        await experiment_repo.delete(experiment)
 
     await data_repo.delete(record)
 

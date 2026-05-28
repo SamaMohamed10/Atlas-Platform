@@ -26,6 +26,9 @@ class ExperimentRepository(BaseRepository[Experiment]):
     async def list_by_pipeline_id(self, pipeline_id: int) -> list[Experiment]:
         return await self.list_filtered(Experiment.pipeline_id == pipeline_id, offset=0, limit=10_000)
 
+    async def list_by_data_id(self, data_id: int) -> list[Experiment]:
+        return await self.list_filtered(Experiment.data_id == data_id, offset=0, limit=10_000)
+
     async def get_with_pipeline_by_ids(self, experiment_ids: list[int]) -> list[Experiment]:
         stmt = (
             select(Experiment)

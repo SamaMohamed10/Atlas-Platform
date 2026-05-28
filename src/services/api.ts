@@ -73,6 +73,9 @@ export type DatasetItem = {
   is_time_series: boolean;
   sample_id_header: string | null;
   patient_id_header: string | null;
+  is_public: boolean;
+  abundance_type: 'relative' | 'absolute' | string;
+  is_transposed: boolean;
 };
 
 export async function uploadDataset(form: FormData): Promise<IngestionResponse> {
@@ -90,6 +93,14 @@ export async function fetchDatasets(): Promise<DatasetItem[]> {
   });
   const data = await handleResponse<{ datasets: DatasetItem[] }>(res);
   return data.datasets;
+}
+
+export async function deleteDataset(dataId: number): Promise<void> {
+  const res = await fetch(`${BASE}/ingestion/${dataId}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  return handleNoContent(res);
 }
 
 // ─── Experiments / Pipelines ──────────────────────────────────────────────────

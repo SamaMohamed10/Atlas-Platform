@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import type { ChangeEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageLayout } from '../components/layout/PageLayout';
@@ -9,18 +9,18 @@ import { StepIndicator } from '../components/ui/StepIndicator';
 import {
   FileText, Table, ChevronRight,
   CheckCircle, AlertCircle, Trash2,
-  ArrowRight, CloudUpload, Layers, Clock,
+  ArrowRight, Layers, Clock, Trash,
 } from 'lucide-react';
 import { cn } from '../utils/cn';
 import { useAuthStore } from '../store/authStore';
-import { uploadDataset } from '../services/api';
-import type { IngestionResponse } from '../services/api';
-import { setActiveDataset } from '../store/appStore';
+import { uploadDataset, fetchDatasets, deleteDataset } from '../services/api';
+import type { IngestionResponse, DatasetItem } from '../services/api';
+import { setActiveDataset, setState, getState } from '../store/appStore';
 
 const ingestionSteps = [
   { id: 'upload', label: 'Upload Files' },
   { id: 'columns', label: 'Column Mapping' },
-  { id: 'study', label: 'Study Type' },
+  { id: 'study', label: 'Dataset Options' },
   { id: 'validate', label: 'Validate & Save' },
 ];
 
@@ -139,10 +139,23 @@ export function DataIngestion() {
   const [isParsingColumns, setIsParsingColumns] = useState(false);
   const [columnParseError, setColumnParseError] = useState<string | null>(null);
   const [isTimeSeries, setIsTimeSeries] = useState(false);
+  const [abundanceType, setAbundanceType] = useState<'relative' | 'absolute'>('relative');
+  const [isTransposed, setIsTransposed] = useState(false);
+  const [isPublic, setIsPublic] = useState(false);
   const [savedToDatabase, setSavedToDatabase] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [ingestionResult, setIngestionResult] = useState<IngestionResponse | null>(null);
+  const [savedDatasets, setSavedDatasets] = useState<DatasetItem[]>([]);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteSelectedId, setDeleteSelectedId] = useState<number | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  useEffect(() => {
+    fetchDatasets()
+      .then(setSavedDatasets)
+      .catch(() => setSavedDatasets([]));
+  }, []);
 
   const abundanceFile = files.find(f => f.type === 'abundance');
   const metadataFile  = files.find(f => f.type === 'metadata');
@@ -209,12 +222,12 @@ export function DataIngestion() {
   };
 
   // ── Upload to backend ─────────────────────────────────────────────────────
-  const handleUpload = useCallback(async () => {
+  const handleUpload = useCallback(async (): Promise<boolean> => {
     setUploadError(null);
-    if (!accessToken) { setUploadError('Please sign in to upload datasets.'); return; }
-    if (!abundanceFile?.file) { setUploadError('Please upload the abundance table.'); return; }
-    if (!metadataFile?.file) { setUploadError('Please upload the metadata file.'); return; }
-    if (!mappingReady) { setUploadError('Select both Sample ID and Patient ID columns.'); return; }
+    if (!accessToken) { setUploadError('Please sign in to upload datasets.'); return false; }
+    if (!abundanceFile?.file) { setUploadError('Please upload the abundance table.'); return false; }
+    if (!metadataFile?.file) { setUploadError('Please upload the metadata file.'); return false; }
+    if (!mappingReady) { setUploadError('Select both Sample ID and Patient ID columns.'); return false; }
 
     setUploading(true);
     try {
@@ -224,6 +237,9 @@ export function DataIngestion() {
       form.append('sample_id_header', sampleIdColumn);
       form.append('patient_id_header', patientIdColumn);
       form.append('is_time_series', String(isTimeSeries));
+      form.append('abundance_type', abundanceType);
+      form.append('is_transposed', String(isTransposed));
+      form.append('is_public', String(isPublic));
 
       const result = await uploadDataset(form);
       setIngestionResult(result);
@@ -242,19 +258,24 @@ export function DataIngestion() {
         }
         return file;
       }));
+      void fetchDatasets().then(setSavedDatasets).catch(() => {});
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Unable to upload dataset.');
+      return false;
     } finally {
       setUploading(false);
     }
-  }, [abundanceFile, metadataFile, accessToken, mappingReady, sampleIdColumn, patientIdColumn, isTimeSeries]);
+    return true;
+  }, [abundanceFile, metadataFile, accessToken, mappingReady, sampleIdColumn, patientIdColumn, isTimeSeries, abundanceType, isTransposed, isPublic]);
 
   const canProceed = [
     files.length >= 1,   // Step 0: at least abundance file
     mappingReady,        // Step 1: column mapping
-    true,                // Step 2: study type (always ok)
+    true,                // Step 2: Dataset Options (always ok)
     savedToDatabase,     // Step 3: must have saved
   ][currentStep];
+
+  const currentActiveDataset = getState().activeDatasetId;
 
   const dataStats = ingestionResult
     ? {
@@ -270,21 +291,31 @@ export function DataIngestion() {
       title="Data Ingestion"
       subtitle="Upload & configure your microbiome dataset"
       actions={
-        <Button
-          variant="primary"
-          size="sm"
-          icon={<ArrowRight size={14} />}
-          disabled={!canProceed}
-          onClick={() => {
-            if (currentStep === 3 && savedToDatabase) {
-              navigate('/pipeline');
-            } else if (currentStep < 3) {
-              setCurrentStep(s => s + 1);
-            }
-          }}
-        >
-          {currentStep === 3 ? 'Proceed to Pipeline' : 'Continue'}
-        </Button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setDeleteModalOpen(true)}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-rose-600 text-rose-400 text-sm font-semibold hover:bg-rose-600/10"
+          >
+            <Trash size={14} />
+            Delete Dataset
+          </button>
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<ArrowRight size={14} />}
+            disabled={currentStep < 3 ? !canProceed : uploading || !abundanceFile}
+            onClick={async () => {
+              if (currentStep === 3) {
+                const ok = savedToDatabase || await handleUpload();
+                if (ok) navigate('/pipeline');
+              } else {
+                setCurrentStep(s => s + 1);
+              }
+            }}
+          >
+            {currentStep === 3 ? 'Proceed to Pipeline' : 'Continue'}
+          </Button>
+        </div>
       }
     >
       <div className="max-w-5xl mx-auto space-y-6">
@@ -357,6 +388,60 @@ export function DataIngestion() {
                 </Card>
               ) : (
                 <DropZone type="abundance" label="Abundance Table" onDrop={addFile} />
+              )}
+
+              {deleteModalOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 px-4">
+                  <div className="w-full max-w-md rounded-2xl border border-[#1e2d45] bg-[#0d1220] p-6 shadow-2xl">
+                    <div className="flex items-center justify-between mb-3">
+                      <h3 className="text-base font-semibold text-slate-100">Delete a saved dataset</h3>
+                      <Button variant="ghost" size="sm" onClick={() => setDeleteModalOpen(false)}>Close</Button>
+                    </div>
+                    <p className="text-sm text-slate-400 mb-3">Choose a dataset to permanently delete. This will also remove experiments that depend on it.</p>
+                    <div>
+                      <label className="text-xs text-slate-400 mb-1 block">Dataset</label>
+                      <select
+                        value={deleteSelectedId ?? ''}
+                        onChange={e => setDeleteSelectedId(e.target.value ? Number(e.target.value) : null)}
+                        className="w-full rounded-xl border border-[#1e2d45] bg-slate-900 px-3 py-2 text-sm text-slate-200"
+                      >
+                        <option value="">Select dataset…</option>
+                        {savedDatasets.map(d => (
+                          <option key={d.data_id} value={d.data_id}>{d.file_name ?? `Dataset ${d.data_id}`}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex items-center justify-end gap-2 mt-5">
+                      <Button variant="ghost" size="sm" onClick={() => setDeleteModalOpen(false)} disabled={deleteBusy}>Cancel</Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        loading={deleteBusy}
+                        className="bg-rose-600 hover:bg-rose-700"
+                        onClick={async () => {
+                          if (!deleteSelectedId) return;
+                          setDeleteBusy(true);
+                          try {
+                            await deleteDataset(deleteSelectedId);
+                            setSavedDatasets(prev => prev.filter(d => d.data_id !== deleteSelectedId));
+                            if (currentActiveDataset === deleteSelectedId) {
+                              setState({ activeDatasetId: null, activeDatasetName: null });
+                            }
+                            setDeleteModalOpen(false);
+                            setDeleteSelectedId(null);
+                            window.alert('Dataset deleted.');
+                          } catch (err) {
+                            window.alert(err instanceof Error ? err.message : 'Failed to delete dataset');
+                          } finally {
+                            setDeleteBusy(false);
+                          }
+                        }}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </div>
+                </div>
               )}
 
               {/* Metadata file */}
@@ -474,54 +559,181 @@ export function DataIngestion() {
             <div className="flex items-center justify-between">
               <Button variant="ghost" size="sm" onClick={() => setCurrentStep(0)}>← Back</Button>
               <Button variant="primary" size="sm" icon={<ChevronRight size={14} />} disabled={!mappingReady} onClick={() => setCurrentStep(2)}>
-                Study Type
+                Dataset Options
               </Button>
             </div>
           </div>
         )}
 
-        {/* ── Step 2: Study Type ──────────────────────────────────────────── */}
+        {/* ── Step 2: Dataset Options ──────────────────────────────────────────── */}
         {currentStep === 2 && (
-          <div className="space-y-5">
+          <div className="space-y-4">
             <Card>
               <CardHeader>
                 <div>
-                  <p className="text-sm font-semibold text-slate-200">Study Type</p>
-                  <p className="text-xs text-slate-500">Choose cross-sectional or longitudinal data.</p>
+                  <p className="text-sm font-semibold text-slate-200">Dataset Options</p>
+                  <p className="text-xs text-slate-500">Choose the dataset format and visibility settings.</p>
                 </div>
               </CardHeader>
               <CardBody>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <button
-                    onClick={() => setIsTimeSeries(false)}
-                    className={cn(
-                      'text-left p-4 rounded-2xl border transition-all duration-200',
-                      !isTimeSeries
-                        ? 'border-cyan-500/40 bg-cyan-500/10 ring-1 ring-cyan-500/20'
-                        : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
-                    )}
-                  >
-                    <div className="w-10 h-10 rounded-xl bg-cyan-500/10 flex items-center justify-center mb-3">
-                      <Layers size={18} className="text-cyan-400" />
+                <div className="space-y-3">
+                  <div>
+                    <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">Sample Layout</p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <button
+                        onClick={() => setIsTimeSeries(false)}
+                        className={cn(
+                          'text-left p-3 rounded-2xl border transition-all duration-200 min-h-[118px] flex flex-col justify-between',
+                          !isTimeSeries
+                            ? 'border-cyan-500/40 bg-cyan-500/10 ring-1 ring-cyan-500/20'
+                            : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
+                        )}
+                      >
+                        <div className="w-9 h-9 rounded-xl bg-cyan-500/10 flex items-center justify-center mb-2">
+                          <Layers size={18} className="text-cyan-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-200">Cross-sectional</p>
+                          <p className="text-xs text-slate-500 mt-0.5">Each sample is a single snapshot in time.</p>
+                        </div>
+                      </button>
+                      <button
+                        onClick={() => setIsTimeSeries(true)}
+                        className={cn(
+                          'text-left p-3 rounded-2xl border transition-all duration-200 min-h-[118px] flex flex-col justify-between',
+                          isTimeSeries
+                            ? 'border-violet-500/40 bg-violet-500/10 ring-1 ring-violet-500/20'
+                            : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
+                        )}
+                      >
+                        <div className="w-9 h-9 rounded-xl bg-violet-500/10 flex items-center justify-center mb-2">
+                          <Clock size={18} className="text-violet-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-200">Time Series</p>
+                          <p className="text-xs text-slate-500 mt-0.5">Multiple timepoints per subject.</p>
+                        </div>
+                      </button>
                     </div>
-                    <p className="text-sm font-semibold text-slate-200">Cross-sectional</p>
-                    <p className="text-xs text-slate-500 mt-1">Each sample is a single snapshot in time.</p>
-                  </button>
-                  <button
-                    onClick={() => setIsTimeSeries(true)}
-                    className={cn(
-                      'text-left p-4 rounded-2xl border transition-all duration-200',
-                      isTimeSeries
-                        ? 'border-violet-500/40 bg-violet-500/10 ring-1 ring-violet-500/20'
-                        : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
-                    )}
-                  >
-                    <div className="w-10 h-10 rounded-xl bg-violet-500/10 flex items-center justify-center mb-3">
-                      <Clock size={18} className="text-violet-400" />
+                  </div>
+
+                  <div>
+                    <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">Counting Mode</p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <button
+                        onClick={() => setAbundanceType('relative')}
+                        className={cn(
+                          'text-left p-3 rounded-2xl border transition-all duration-200 min-h-[118px] flex flex-col justify-between',
+                          abundanceType === 'relative'
+                            ? 'border-cyan-500/40 bg-cyan-500/10 ring-1 ring-cyan-500/20'
+                            : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
+                        )}
+                      >
+                        <div className="w-9 h-9 rounded-xl bg-cyan-500/10 flex items-center justify-center mb-2">
+                          <Table size={18} className="text-cyan-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-200">Relative abundances</p>
+                          <p className="text-xs text-slate-500 mt-0.5">Normalize counts to proportions per sample.</p>
+                        </div>
+                      </button>
+                      <button
+                        onClick={() => setAbundanceType('absolute')}
+                        className={cn(
+                          'text-left p-3 rounded-2xl border transition-all duration-200 min-h-[118px] flex flex-col justify-between',
+                          abundanceType === 'absolute'
+                            ? 'border-violet-500/40 bg-violet-500/10 ring-1 ring-violet-500/20'
+                            : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
+                        )}
+                      >
+                        <div className="w-9 h-9 rounded-xl bg-violet-500/10 flex items-center justify-center mb-2">
+                          <Table size={18} className="text-violet-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-200">Absolute abundances</p>
+                          <p className="text-xs text-slate-500 mt-0.5">Keep the raw counts as uploaded.</p>
+                        </div>
+                      </button>
                     </div>
-                    <p className="text-sm font-semibold text-slate-200">Time Series</p>
-                    <p className="text-xs text-slate-500 mt-1">Multiple timepoints per subject.</p>
-                  </button>
+                  </div>
+
+                  <div>
+                    <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">Orientation</p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <button
+                        onClick={() => setIsTransposed(false)}
+                        className={cn(
+                          'text-left p-3 rounded-2xl border transition-all duration-200 min-h-[118px] flex flex-col justify-between',
+                          !isTransposed
+                            ? 'border-emerald-500/40 bg-emerald-500/10 ring-1 ring-emerald-500/20'
+                            : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
+                        )}
+                      >
+                        <div className="w-9 h-9 rounded-xl bg-emerald-500/10 flex items-center justify-center mb-2">
+                          <Layers size={18} className="text-emerald-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-200">No transpose</p>
+                          <p className="text-xs text-slate-500 mt-0.5">Keep the table in its current orientation.</p>
+                        </div>
+                      </button>
+                      <button
+                        onClick={() => setIsTransposed(true)}
+                        className={cn(
+                          'text-left p-3 rounded-2xl border transition-all duration-200 min-h-[118px] flex flex-col justify-between',
+                          isTransposed
+                            ? 'border-amber-500/40 bg-amber-500/10 ring-1 ring-amber-500/20'
+                            : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
+                        )}
+                      >
+                        <div className="w-9 h-9 rounded-xl bg-amber-500/10 flex items-center justify-center mb-2">
+                          <Layers size={18} className="text-amber-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-200">Transpose</p>
+                          <p className="text-xs text-slate-500 mt-0.5">Swap rows and columns before saving.</p>
+                        </div>
+                      </button>
+                    </div>
+
+                    <p className="mt-3 mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">Access</p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <button
+                        onClick={() => setIsPublic(false)}
+                        className={cn(
+                          'text-left p-3 rounded-2xl border transition-all duration-200 min-h-[118px] flex flex-col justify-between',
+                          !isPublic
+                            ? 'border-rose-500/40 bg-rose-500/10 ring-1 ring-rose-500/20'
+                            : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
+                        )}
+                      >
+                        <div className="w-9 h-9 rounded-xl bg-rose-500/10 flex items-center justify-center mb-2">
+                          <AlertCircle size={18} className="text-rose-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-200">Private</p>
+                          <p className="text-xs text-slate-500 mt-0.5">Only you can see this dataset.</p>
+                        </div>
+                      </button>
+                      <button
+                        onClick={() => setIsPublic(true)}
+                        className={cn(
+                          'text-left p-3 rounded-2xl border transition-all duration-200 min-h-[118px] flex flex-col justify-between',
+                          isPublic
+                            ? 'border-cyan-500/40 bg-cyan-500/10 ring-1 ring-cyan-500/20'
+                            : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
+                        )}
+                      >
+                        <div className="w-9 h-9 rounded-xl bg-cyan-500/10 flex items-center justify-center mb-2">
+                          <CheckCircle size={18} className="text-cyan-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-200">Public</p>
+                          <p className="text-xs text-slate-500 mt-0.5">Make the dataset visible to others.</p>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </CardBody>
             </Card>
@@ -564,7 +776,10 @@ export function DataIngestion() {
                     { label: 'Sample ID column', detail: sampleIdColumn || 'Not set', ok: Boolean(sampleIdColumn) },
                     { label: 'Subject ID column', detail: patientIdColumn || 'Not set', ok: Boolean(patientIdColumn) },
                     { label: 'Column conflict', detail: sampleIdColumn !== patientIdColumn ? 'No conflict' : 'Conflict!', ok: sampleIdColumn !== patientIdColumn },
-                    { label: 'Study type', detail: isTimeSeries ? 'Time series' : 'Cross-sectional', ok: true },
+                    { label: 'Dataset Options', detail: isTimeSeries ? 'Time series' : 'Cross-sectional', ok: true },
+                    { label: 'Abundance type', detail: abundanceType === 'relative' ? 'Relative abundances' : 'Absolute abundances', ok: true },
+                    { label: 'Transpose', detail: isTransposed ? 'Transpose before save' : 'No transpose', ok: true },
+                    { label: 'Visibility', detail: isPublic ? 'Public' : 'Private', ok: true },
                   ].map(check => (
                     <div key={check.label} className="flex items-start gap-3 p-3 bg-slate-900/40 rounded-xl">
                       {check.ok
@@ -597,29 +812,19 @@ export function DataIngestion() {
 
             <div className="flex items-center justify-between">
               <Button variant="ghost" size="sm" onClick={() => setCurrentStep(2)}>← Back</Button>
-              <div className="flex items-center gap-3">
-                {!savedToDatabase && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    icon={<CloudUpload size={14} />}
-                    loading={uploading}
-                    disabled={uploading || !abundanceFile}
-                    onClick={handleUpload}
-                  >
-                    Save Dataset
-                  </Button>
-                )}
-                <Button
-                  variant="primary"
-                  size="md"
-                  icon={<ArrowRight size={14} />}
-                  disabled={!savedToDatabase}
-                  onClick={() => navigate('/pipeline')}
-                >
-                  Proceed to Pipeline
-                </Button>
-              </div>
+              <Button
+                variant="primary"
+                size="md"
+                icon={<ArrowRight size={14} />}
+                loading={uploading}
+                disabled={uploading || !abundanceFile}
+                onClick={async () => {
+                  const ok = savedToDatabase || await handleUpload();
+                  if (ok) navigate('/pipeline');
+                }}
+              >
+                Proceed to Pipeline
+              </Button>
             </div>
           </div>
         )}

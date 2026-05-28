@@ -29,8 +29,3 @@ class PipelineRepository(BaseRepository[Pipeline]):
             Pipeline.scientist_id == scientist_id,
             Pipeline.name == name,
         )
-
-    async def list_by_data_id(self, data_id: int) -> list[Pipeline]:
-        stmt = select(Pipeline).where(Pipeline.data_id == data_id)
-        result = await self.session.execute(stmt)
-        return list(result.scalars().all())

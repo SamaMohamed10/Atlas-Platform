@@ -8,7 +8,6 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
 if TYPE_CHECKING:
-    from app.models.pipeline import Pipeline
     from app.models.scientist import Scientist
 
 
@@ -41,6 +40,7 @@ class Data(Base):
     patient_id_header: Mapped[str] = mapped_column(String(128), nullable=True, index=True)
     is_time_series: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    abundance_type: Mapped[str] = mapped_column(String(16), nullable=False, default="relative")
+    is_transposed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     scientist: Mapped[Scientist] = relationship("Scientist", back_populates="data_records")
-    pipelines: Mapped[list[Pipeline]] = relationship("Pipeline", back_populates="data")

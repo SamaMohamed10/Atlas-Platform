@@ -340,7 +340,6 @@ async def run_experiment(
     # 3. Create pipeline record
     pipeline = Pipeline(
         scientist_id=current_scientist.id,
-        data_id=data_record.id,
         name=request.experiment_name,
         model_used=request.model_type,
         hyper_parameters=request.hyperparameters,
@@ -374,6 +373,7 @@ async def run_experiment(
     # 4. Persist experiment result
     experiment = Experiment(
         pipeline_id=pipeline.id,
+        data_id=data_record.id,
         results_type=request.model_type,
         name=request.experiment_name,
         is_public=request.is_public,
@@ -449,7 +449,6 @@ async def save_or_run_pipeline(
     # Create pipeline (may have data_id None)
     pipeline = Pipeline(
         scientist_id=current_scientist.id,
-        data_id=data_record.id if data_record is not None else None,
         name=request.pipeline_name or (request.experiment_name or ""),
         model_used=request.model_type,
         hyper_parameters=request.hyperparameters,
@@ -495,6 +494,7 @@ async def save_or_run_pipeline(
 
     experiment = Experiment(
         pipeline_id=pipeline.id,
+        data_id=data_record.id,
         name=request.experiment_name,
         results_type=request.model_type or "",
         is_public=request.is_public,
@@ -792,6 +792,7 @@ async def run_from_pipeline(
     # Persist experiment result associated with existing pipeline
     experiment = Experiment(
         pipeline_id=pipeline.id,
+        data_id=request.data_id,
         results_type=pipeline.model_used or "",
         name=request.experiment_name,
         is_public=request.is_public,
