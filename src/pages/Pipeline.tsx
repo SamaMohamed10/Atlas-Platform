@@ -9,15 +9,15 @@ import { cn } from '../utils/cn';
 import { getState, submitExperiment, useAppStore, loadExperiments } from '../store/appStore';
 import { fetchDatasets, fetchDatasetColumns, previewPreprocessing } from '../services/api';
 import type { DatasetItem, DatasetColumn, PreprocessingStepInstance } from '../services/api';
-import { MODEL_CATEGORIES, type ModelCategoryConfig } from './pipeline/modelConfig';
-import { PreprocessingPipeline } from './pipeline/PreprocessingPipeline';
-import { ModelCategoryPicker } from './pipeline/ModelCategoryPicker';
-import { PreviewModal } from './pipeline/PreviewModal';
+import { MODEL_CATEGORIES, type ModelCategoryConfig } from '../components/pipeline/modelConfig';
+import { PreprocessingPipeline } from '../components/pipeline/PreprocessingPipeline';
+import { ModelCategoryPicker } from '../components/pipeline/ModelCategoryPicker';
+import { PreviewModal } from '../components/pipeline/PreviewModal';
 import { NameModal } from './NameModal';
 
 // Re-export types/defs that external code may reference
-export { PREPROCESSING_STEP_DEFS } from './pipeline/types';
-export type { PreprocessingStepDef } from './pipeline/types';
+export { PREPROCESSING_STEP_DEFS } from '../types';
+export type { PreprocessingStepDef } from '../types';
 
 // ─── Toast types ───────────────────────────────────────────────────────────────
 
