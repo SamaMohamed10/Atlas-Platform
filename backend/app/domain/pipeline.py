@@ -31,9 +31,9 @@ class RunExperimentRequest(BaseModel):
         ..., min_length=1, description="Unique display name for this run"
     )
     data_id: int = Field(..., description="ID returned by /ingestion/upload")
-    preprocessing_steps: list[str] = Field(
+    preprocessing_steps: list[Any] = Field(
         default_factory=list,
-        description="Ordered list of step IDs: clr_ilr | zero_inflation | batch_correction | rarefaction | prevalence | phylogenetic_ilr",
+        description="Ordered list of step configs (either strings or dictionaries)",
     )
     model_category: str = Field(
         ...,
@@ -78,7 +78,7 @@ class RunExperimentResponse(BaseModel):
     model_type: str
     is_public: bool
     model_category: str
-    preprocessing_steps: list[str]
+    preprocessing_steps: list[Any]
     metrics: ExperimentMetrics
     message: str
     created_at: str
@@ -128,7 +128,7 @@ class ExperimentListItem(BaseModel):
     model_type: str
     is_public: bool
     model_category: str
-    preprocessing_steps: list[str]
+    preprocessing_steps: list[Any]
     metrics: ExperimentMetrics
     created_at: str
     duration_seconds: float | None = None

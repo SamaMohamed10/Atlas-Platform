@@ -166,7 +166,7 @@ export function Experiments() {
       id: String(exp.experiment_id),
       name: exp.experiment_name,
       model: exp.model_type,
-      steps: exp.preprocessing_steps,
+      steps: exp.preprocessing_steps.map(s => typeof s === 'string' ? s : s.type),
       status: exp.status,
       metrics: metricTilesFromExperiment(exp),
       createdAt: exp.created_at,
@@ -174,7 +174,7 @@ export function Experiments() {
       owner: 'You',
       visibility: 'user',
       description: 'Private run from your workspace timeline.',
-      tags: [exp.model_category, exp.model_type, ...exp.preprocessing_steps]
+      tags: [exp.model_category, exp.model_type, ...exp.preprocessing_steps.map(s => typeof s === 'string' ? s : s.type)]
         .map(tag => tag.replace(/_/g, ' ')),
     }))
   ), [experiments]);
