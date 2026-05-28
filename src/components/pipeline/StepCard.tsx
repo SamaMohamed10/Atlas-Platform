@@ -1,10 +1,10 @@
-import { Card } from '../../components/ui/Card';
-import { Badge } from '../../components/ui/Badge';
-import { Slider } from '../../components/ui/Slider';
-import { Toggle } from '../../components/ui/Toggle';
+import { Card } from '../ui/Card';
+import { Badge } from '../ui/Badge';
+import { Slider } from '../ui/Slider';
+import { Toggle } from '../ui/Toggle';
 import { AlertCircle, ChevronDown, ChevronUp, GripVertical, Plus, Terminal, Trash2 } from 'lucide-react';
 import { cn } from '../../utils/cn';
-import { PREPROCESSING_STEP_DEFS, colorMap } from './types';
+import { PREPROCESSING_STEP_DEFS, colorMap } from '../../types';
 import { getPythonCodeSnippet } from './utils';
 import { SearchableColumnSelect } from './SearchableColumnSelect';
 import type { PreprocessingStepInstance, DatasetColumn } from '../../services/api';

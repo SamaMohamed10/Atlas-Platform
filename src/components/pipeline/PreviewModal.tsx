@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button } from '../../components/ui/Button';
+import { Modal } from '../../components/ui/Modal';
 import { AlertCircle, Eye } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { previewPreprocessing } from '../../services/api';
@@ -39,8 +40,6 @@ export function PreviewModal({ open, onClose, dataId, steps, columns = [] }: Pro
       .finally(() => setLoading(false));
   }, [open, dataId, steps]);
 
-  if (!open) return null;
-
   const current = previewData ? previewData[activeTab] : null;
   const totalCols = current ? current.preview.columns.length : 0;
   const totalRows = current ? current.preview.rows.length : 0;
@@ -61,56 +60,58 @@ export function PreviewModal({ open, onClose, dataId, steps, columns = [] }: Pro
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 px-4 backdrop-blur-sm">
-      <div className="w-full max-w-5xl rounded-2xl border border-[#1e2d45] bg-[#0d1220] p-6 shadow-2xl flex flex-col max-h-[85vh]">
-
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
-          <div>
-            <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2">
-              <Eye size={16} className="text-cyan-400" /> Preprocessing Table Preview
-            </h3>
-            <p className="text-xs text-slate-500">
-              Before &amp; after view · columns color-coded by type
-              <span className="inline-flex items-center gap-1 ml-2">
-                <span className="w-2 h-2 rounded-sm bg-indigo-500/30 inline-block" /> metadata
-                <span className="w-2 h-2 rounded-sm bg-cyan-500/15 inline-block ml-1.5" /> abundance
-              </span>
-            </p>
-          </div>
-          <Button variant="ghost" size="sm" onClick={onClose} className="cursor-pointer">Close</Button>
+    <Modal
+      open={open}
+      onClose={onClose}
+      className="max-w-5xl max-h-[85vh] flex flex-col"
+      showCloseButton={false}
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-4 shrink-0">
+        <div>
+          <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2">
+            <Eye size={16} className="text-cyan-400" /> Preprocessing Table Preview
+          </h3>
+          <p className="text-xs text-slate-500">
+            Before &amp; after view · columns color-coded by type
+            <span className="inline-flex items-center gap-1 ml-2">
+              <span className="w-2 h-2 rounded-sm bg-indigo-500/30 inline-block" /> metadata
+              <span className="w-2 h-2 rounded-sm bg-cyan-500/15 inline-block ml-1.5" /> abundance
+            </span>
+          </p>
         </div>
-
-        {/* Body */}
-        {loading ? (
-          <div className="flex-1 flex flex-col items-center justify-center py-20 gap-3">
-            <div className="w-8 h-8 rounded-full border-2 border-t-cyan-500 border-r-transparent border-b-cyan-500 border-l-transparent animate-spin" />
-            <p className="text-xs text-slate-400">Processing table slice...</p>
-          </div>
-        ) : error ? (
-          <div className="flex-1 flex flex-col items-center justify-center py-20 text-rose-400 gap-2">
-            <AlertCircle size={24} />
-            <p className="text-xs font-semibold">{error}</p>
-          </div>
-        ) : previewData ? (
-          <PreviewContent
-            previewData={previewData}
-            activeTab={activeTab}
-            onTabChange={handleTabChange}
-            colOffset={colOffset}
-            setColOffset={setColOffset}
-            rowOffset={rowOffset}
-            setRowOffset={setRowOffset}
-            visibleColumns={visibleColumns}
-            visibleRows={visibleRows}
-            totalCols={totalCols}
-            totalRows={totalRows}
-            metaColNames={metaColNames}
-            current={current}
-          />
-        ) : null}
+        <Button variant="ghost" size="sm" onClick={onClose} className="cursor-pointer">Close</Button>
       </div>
-    </div>
+
+      {/* Body */}
+      {loading ? (
+        <div className="flex-1 flex flex-col items-center justify-center py-20 gap-3">
+          <div className="w-8 h-8 rounded-full border-2 border-t-cyan-500 border-r-transparent border-b-cyan-500 border-l-transparent animate-spin" />
+          <p className="text-xs text-slate-400">Processing table slice...</p>
+        </div>
+      ) : error ? (
+        <div className="flex-1 flex flex-col items-center justify-center py-20 text-rose-400 gap-2">
+          <AlertCircle size={24} />
+          <p className="text-xs font-semibold">{error}</p>
+        </div>
+      ) : previewData ? (
+        <PreviewContent
+          previewData={previewData}
+          activeTab={activeTab}
+          onTabChange={handleTabChange}
+          colOffset={colOffset}
+          setColOffset={setColOffset}
+          rowOffset={rowOffset}
+          setRowOffset={setRowOffset}
+          visibleColumns={visibleColumns}
+          visibleRows={visibleRows}
+          totalCols={totalCols}
+          totalRows={totalRows}
+          metaColNames={metaColNames}
+          current={current}
+        />
+      ) : null}
+    </Modal>
   );
 }
 
@@ -145,7 +146,7 @@ function PreviewContent({
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       {/* Tabs & Pagination Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-800 mb-3 pb-2 gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-800 mb-3 pb-2 gap-3 shrink-0">
         {/* Before / After tabs */}
         <div className="flex items-center gap-1">
           {(['before', 'after'] as const).map(tab => (
@@ -246,7 +247,7 @@ function PreviewContent({
 
       {/* Row pagination */}
       {totalRows > ROWS_PER_PAGE && (
-        <div className="mt-2 flex justify-end">
+        <div className="mt-2 flex justify-end shrink-0">
           <PaginationControl
             label="Rows"
             offset={rowOffset}

@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { Badge } from '../../components/ui/Badge';
-import { Button } from '../../components/ui/Button';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
 import { Eye, Plus, Sliders, Zap } from 'lucide-react';
 import { cn } from '../../utils/cn';
-import { PREPROCESSING_STEP_DEFS, colorMap } from './types';
+import { PREPROCESSING_STEP_DEFS, colorMap } from '../../types';
 import { StepCard } from './StepCard';
 import type { PreprocessingStepInstance, DatasetColumn } from '../../services/api';
 
