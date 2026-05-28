@@ -10,7 +10,6 @@ import { getState, useAppStore, loadExperiments } from '../store/appStore';
 import { fetchDatasets, fetchDatasetColumns, previewPreprocessing, saveOrRunPipeline, runExperiment } from '../services/api';
 import type { DatasetItem, DatasetColumn, PreprocessingStepInstance } from '../services/api';
 import { MODEL_CATEGORIES, type ModelCategoryConfig } from './pipeline/modelConfig';
-import { PREPROCESSING_STEP_DEFS } from './pipeline/types';
 import { fetchPipelines, deletePipeline } from '../services/api';
 import { PreprocessingPipeline } from './pipeline/PreprocessingPipeline';
 import { ModelCategoryPicker } from './pipeline/ModelCategoryPicker';
@@ -188,43 +187,6 @@ export function Pipeline() {
     } finally {
       setTemplatesLoading(false);
     }
-  };
-
-  const applyTemplate = (p: import('../services/api').PipelineItem) => {
-    // Build steps from operations_queue
-    const makeId = () => Math.random().toString(36).substr(2, 9);
-    const ops: string[] = p.operations_queue || [];
-    const newSteps: any[] = [];
-    ops.forEach(op => {
-      const def = PREPROCESSING_STEP_DEFS.find(d => d.type === op);
-      if (!def) return;
-      newSteps.push({ id: makeId(), type: def.type, enabled: true, params: { ...def.defaultParams } });
-    });
-    if (newSteps.length) setSteps(newSteps);
-
-    // Apply hyperparameters
-    if (p.hyperparameters) {
-      setParamValues(prev => ({ ...prev, ...(p.hyperparameters as Record<string, any>) }));
-    }
-
-    // Try to set model category based on model_type
-    if (p.model_type) {
-      let found: string | null = null;
-      MODEL_CATEGORIES.forEach(cat => {
-        if (cat.models.some(m => m.backendKey === p.model_type)) found = cat.id;
-      });
-      if (found) setSelectedCategoryId(found as any);
-    }
-
-    // Open the run modal prefilled with the pipeline name so the user can pick data and provide an experiment name
-    setPipelineNameDraft(p.name ?? '');
-    setExpNameDraft('');
-    setModalMode('run');
-    // do not save the pipeline when running a reused template
-    setRunShouldSave(false);
-    setModalOpen(true);
-    setTemplatesOpen(false);
-    addToast(`Loaded template '${p.name}'. Provide an experiment name and dataset to run (pipeline will NOT be saved).`, 'info');
   };
 
   const openRunModal = () => {
@@ -455,17 +417,6 @@ export function Pipeline() {
                       </div>
                       <div className="flex items-center gap-2">
                         <Button variant="outline" size="sm" onClick={() => { setSelectedTemplateId(t.pipeline_id); setTemplateDatasetId(selectedDatasetId); setTemplateExpName(''); }}>Run</Button>
-                        <Button variant="ghost" size="sm" onClick={() => applyTemplate(t)}>Load Into Builder</Button>
-                        <Button variant="ghost" size="sm" onClick={async () => {
-                          if (!confirm('Delete this template? This will also delete its experiments.')) return;
-                          try {
-                            await deletePipeline(t.pipeline_id);
-                            setTemplates(prev => prev.filter(p => p.pipeline_id !== t.pipeline_id));
-                            addToast('Template deleted.', 'success');
-                          } catch (err) {
-                            addToast(err instanceof Error ? err.message : 'Failed to delete template', 'error');
-                          }
-                        }}>Delete</Button>
                       </div>
                     </div>
                     {selectedTemplateId === t.pipeline_id && (
