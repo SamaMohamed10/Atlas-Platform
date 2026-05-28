@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { AlertCircle, Eye } from 'lucide-react';
@@ -12,7 +12,6 @@ import type { PreprocessingStepInstance, PreprocessingPreviewResponse, DatasetCo
 // Columns are color-coded: metadata columns vs abundance features.
 
 const COLS_PER_PAGE = 50;
-const ROWS_PER_PAGE = 10;
 
 interface Props {
   open: boolean;
@@ -28,26 +27,35 @@ export function PreviewModal({ open, onClose, dataId, steps, columns = [] }: Pro
   const [previewData, setPreviewData] = useState<PreprocessingPreviewResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [colOffset, setColOffset] = useState(0);
-  const [rowOffset, setRowOffset] = useState(0);
+
+  const lastFetchedKeyRef = useRef<string>('');
 
   useEffect(() => {
     if (!open || !dataId) return;
+
+    const enabledSteps = steps.filter(s => s.enabled);
+    const currentKey = `${dataId}-${JSON.stringify(enabledSteps)}`;
+
+    if (currentKey === lastFetchedKeyRef.current && previewData) {
+      return;
+    }
+
     setLoading(true);
     setError(null);
-    previewPreprocessing({ data_id: dataId, preprocessing_steps: steps.filter(s => s.enabled) })
-      .then(res => { setPreviewData(res); setColOffset(0); setRowOffset(0); })
+    previewPreprocessing({ data_id: dataId, preprocessing_steps: enabledSteps })
+      .then(res => {
+        setPreviewData(res);
+        setColOffset(0);
+        lastFetchedKeyRef.current = currentKey;
+      })
       .catch(err => setError(err instanceof Error ? err.message : 'Failed to fetch preview'))
       .finally(() => setLoading(false));
-  }, [open, dataId, steps]);
+  }, [open, dataId, steps, previewData]);
 
   const current = previewData ? previewData[activeTab] : null;
   const totalCols = current ? current.preview.columns.length : 0;
-  const totalRows = current ? current.preview.rows.length : 0;
   const visibleColumns = current
     ? current.preview.columns.slice(colOffset, colOffset + COLS_PER_PAGE)
-    : [];
-  const visibleRows = current
-    ? current.preview.rows.slice(rowOffset, rowOffset + ROWS_PER_PAGE)
     : [];
 
   // Build a set of known metadata column names for coloring
@@ -56,14 +64,13 @@ export function PreviewModal({ open, onClose, dataId, steps, columns = [] }: Pro
   const handleTabChange = (tab: 'before' | 'after') => {
     setActiveTab(tab);
     setColOffset(0);
-    setRowOffset(0);
   };
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      className="max-w-5xl max-h-[85vh] flex flex-col"
+      className="max-w-7xl w-full max-h-[90vh] flex flex-col"
       showCloseButton={false}
     >
       {/* Header */}
@@ -73,11 +80,7 @@ export function PreviewModal({ open, onClose, dataId, steps, columns = [] }: Pro
             <Eye size={16} className="text-cyan-400" /> Preprocessing Table Preview
           </h3>
           <p className="text-xs text-slate-500">
-            Before &amp; after view · columns color-coded by type
-            <span className="inline-flex items-center gap-1 ml-2">
-              <span className="w-2 h-2 rounded-sm bg-indigo-500/30 inline-block" /> metadata
-              <span className="w-2 h-2 rounded-sm bg-cyan-500/15 inline-block ml-1.5" /> abundance
-            </span>
+            Before &amp; after view of your dataset. Click section legends below to jump directly to those columns.
           </p>
         </div>
         <Button variant="ghost" size="sm" onClick={onClose} className="cursor-pointer">Close</Button>
@@ -101,12 +104,8 @@ export function PreviewModal({ open, onClose, dataId, steps, columns = [] }: Pro
           onTabChange={handleTabChange}
           colOffset={colOffset}
           setColOffset={setColOffset}
-          rowOffset={rowOffset}
-          setRowOffset={setRowOffset}
           visibleColumns={visibleColumns}
-          visibleRows={visibleRows}
           totalCols={totalCols}
-          totalRows={totalRows}
           metaColNames={metaColNames}
           current={current}
         />
@@ -122,31 +121,73 @@ interface PreviewContentProps {
   activeTab: 'before' | 'after';
   onTabChange: (tab: 'before' | 'after') => void;
   colOffset: number;
-  setColOffset: (fn: (prev: number) => number) => void;
-  rowOffset: number;
-  setRowOffset: (fn: (prev: number) => number) => void;
+  setColOffset: (offset: number) => void;
   visibleColumns: string[];
-  visibleRows: Record<string, unknown>[];
   totalCols: number;
-  totalRows: number;
   metaColNames: Set<string>;
   current: PreprocessingPreviewResponse['before'] | null;
 }
 
 function PreviewContent({
   previewData, activeTab, onTabChange,
-  colOffset, setColOffset, rowOffset, setRowOffset,
-  visibleColumns, visibleRows,
-  totalCols, totalRows, metaColNames, current
+  colOffset, setColOffset,
+  visibleColumns,
+  totalCols, metaColNames, current
 }: PreviewContentProps) {
+  const [renderedRowsCount, setRenderedRowsCount] = useState(10);
+  const tableContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setRenderedRowsCount(10);
+  }, [current, activeTab]);
+
+  useEffect(() => {
+    if (tableContainerRef.current) {
+      tableContainerRef.current.scrollLeft = 0;
+    }
+  }, [colOffset, activeTab]);
+
+  const visibleRows = current ? current.preview.rows.slice(0, renderedRowsCount) : [];
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const target = e.currentTarget;
+    const isNearBottom = target.scrollHeight - target.scrollTop <= target.clientHeight + 50;
+    if (isNearBottom && current && renderedRowsCount < current.preview.rows.length) {
+      setRenderedRowsCount(prev => Math.min(prev + 10, current.preview.rows.length));
+    }
+  };
 
   // Find where the first abundance column appears in visible columns
   const firstAbundIdx = visibleColumns.findIndex(c => !metaColNames.has(c));
 
+  // Counts of each type
+  const allColumns = current ? current.preview.columns : [];
+  const metadataCount = allColumns.filter(c => metaColNames.has(c)).length;
+  const abundanceCount = allColumns.filter(c => !metaColNames.has(c)).length;
+
+  // Jump handlers
+  const jumpToMetadata = () => {
+    const idx = allColumns.findIndex(c => metaColNames.has(c));
+    if (idx !== -1) {
+      setColOffset(idx);
+    }
+  };
+
+  const jumpToAbundance = () => {
+    const idx = allColumns.findIndex(c => !metaColNames.has(c));
+    if (idx !== -1) {
+      setColOffset(idx);
+    }
+  };
+
+  // Determine what is currently visible in the viewport
+  const showingMeta = visibleColumns.some(c => metaColNames.has(c));
+  const showingAbund = visibleColumns.some(c => !metaColNames.has(c));
+
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
-      {/* Tabs & Pagination Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-800 mb-3 pb-2 gap-3 shrink-0">
+      {/* Tabs & Legend & Controls */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between border-b border-slate-800 mb-3 pb-2 gap-3 shrink-0">
         {/* Before / After tabs */}
         <div className="flex items-center gap-1">
           {(['before', 'after'] as const).map(tab => (
@@ -167,6 +208,41 @@ function PreviewContent({
           ))}
         </div>
 
+        {/* Legend buttons to jump directly to metadata/abundance columns */}
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold mr-1">Jump to:</span>
+          
+          {/* Metadata Legend */}
+          <button
+            onClick={jumpToMetadata}
+            disabled={metadataCount === 0}
+            className={cn(
+              'px-3 py-1 rounded-lg text-xs font-semibold border flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed',
+              showingMeta
+                ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40 shadow-sm shadow-indigo-500/10'
+                : 'bg-slate-900 border-slate-800 text-indigo-400/80 hover:bg-slate-800/80'
+            )}
+          >
+            <span className={cn('w-1.5 h-1.5 rounded-full', showingMeta ? 'bg-indigo-400 animate-pulse' : 'bg-indigo-600')} />
+            Metadata ({metadataCount})
+          </button>
+
+          {/* Abundance Legend */}
+          <button
+            onClick={jumpToAbundance}
+            disabled={abundanceCount === 0}
+            className={cn(
+              'px-3 py-1 rounded-lg text-xs font-semibold border flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed',
+              showingAbund
+                ? 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30 shadow-sm shadow-cyan-500/10'
+                : 'bg-slate-900 border-slate-800 text-cyan-400/80 hover:bg-slate-800/80'
+            )}
+          >
+            <span className={cn('w-1.5 h-1.5 rounded-full', showingAbund ? 'bg-cyan-400 animate-pulse' : 'bg-cyan-600')} />
+            Abundance ({abundanceCount})
+          </button>
+        </div>
+
         {/* Column pagination */}
         {totalCols > COLS_PER_PAGE && (
           <PaginationControl
@@ -174,14 +250,13 @@ function PreviewContent({
             offset={colOffset}
             total={totalCols}
             perPage={COLS_PER_PAGE}
-            onPrev={() => setColOffset(p => Math.max(0, p - COLS_PER_PAGE))}
-            onNext={() => setColOffset(p => Math.min(totalCols - COLS_PER_PAGE, p + COLS_PER_PAGE))}
+            onChangeOffset={setColOffset}
           />
         )}
       </div>
 
       {/* Table */}
-      <div className="flex-1 overflow-auto rounded-xl border border-slate-800 bg-slate-950/40">
+      <div ref={tableContainerRef} onScroll={handleScroll} className="flex-1 overflow-auto rounded-xl border border-slate-800 bg-slate-950/40">
         {current && (
           <table className="w-full text-left border-collapse text-[11px]">
             <thead>
@@ -212,7 +287,7 @@ function PreviewContent({
               {visibleRows.map((row, idx) => (
                 <tr key={idx} className="border-b border-slate-800/60 hover:bg-slate-800/20">
                   <td className="p-3 text-slate-500 font-semibold border-r border-slate-800 bg-slate-900/10">
-                    {rowOffset + idx + 1}
+                    {idx + 1}
                   </td>
                   {visibleColumns.map((col, ci) => {
                     const val = row[col];
@@ -244,34 +319,22 @@ function PreviewContent({
           </table>
         )}
       </div>
-
-      {/* Row pagination */}
-      {totalRows > ROWS_PER_PAGE && (
-        <div className="mt-2 flex justify-end shrink-0">
-          <PaginationControl
-            label="Rows"
-            offset={rowOffset}
-            total={totalRows}
-            perPage={ROWS_PER_PAGE}
-            onPrev={() => setRowOffset(p => Math.max(0, p - ROWS_PER_PAGE))}
-            onNext={() => setRowOffset(p => Math.min(totalRows - ROWS_PER_PAGE, p + ROWS_PER_PAGE))}
-          />
-        </div>
-      )}
     </div>
   );
 }
 
 // ─── PaginationControl ─────────────────────────────────────────────────────────
 
-function PaginationControl({ label, offset, total, perPage, onPrev, onNext }: {
+function PaginationControl({ label, offset, total, perPage, onChangeOffset }: {
   label: string;
   offset: number;
   total: number;
   perPage: number;
-  onPrev: () => void;
-  onNext: () => void;
+  onChangeOffset: (offset: number) => void;
 }) {
+  const currentPage = Math.floor(offset / perPage) + 1;
+  const totalPages = Math.ceil(total / perPage);
+
   return (
     <div className="flex items-center gap-3 bg-slate-900/60 px-3 py-1 rounded-xl border border-slate-800">
       <span className="text-[10px] text-slate-400 font-medium">
@@ -279,15 +342,37 @@ function PaginationControl({ label, offset, total, perPage, onPrev, onNext }: {
       </span>
       <div className="flex items-center gap-1">
         <button
-          onClick={onPrev}
+          onClick={() => onChangeOffset(Math.max(0, offset - perPage))}
           disabled={offset === 0}
-          className="p-1 rounded bg-slate-950 border border-slate-800 disabled:opacity-40 text-slate-300 disabled:cursor-not-allowed hover:bg-slate-900 cursor-pointer"
-        >&larr;</button>
+          className="p-1 rounded bg-slate-950 border border-slate-800 disabled:opacity-40 text-slate-300 disabled:cursor-not-allowed hover:bg-slate-900 cursor-pointer text-xs"
+        >
+          &larr;
+        </button>
+
+        {totalPages > 1 && (
+          <select
+            value={currentPage}
+            onChange={(e) => {
+              const pageNum = parseInt(e.target.value, 10);
+              onChangeOffset((pageNum - 1) * perPage);
+            }}
+            className="bg-slate-950 border border-slate-800 rounded text-[10px] text-slate-300 px-1 py-0.5 outline-none cursor-pointer focus:border-cyan-500"
+          >
+            {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+              <option key={p} value={p}>
+                Page {p}
+              </option>
+            ))}
+          </select>
+        )}
+
         <button
-          onClick={onNext}
+          onClick={() => onChangeOffset(Math.min(total - perPage, offset + perPage))}
           disabled={offset + perPage >= total}
-          className="p-1 rounded bg-slate-950 border border-slate-800 disabled:opacity-40 text-slate-300 disabled:cursor-not-allowed hover:bg-slate-900 cursor-pointer"
-        >&rarr;</button>
+          className="p-1 rounded bg-slate-950 border border-slate-800 disabled:opacity-40 text-slate-300 disabled:cursor-not-allowed hover:bg-slate-900 cursor-pointer text-xs"
+        >
+          &rarr;
+        </button>
       </div>
     </div>
   );
