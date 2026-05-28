@@ -50,7 +50,7 @@ async def run_experiment_pipeline(
         logger.info("After metadata join: %d rows × %d cols", *abund_df.shape)
 
     # 3. Preprocess numeric features only
-    abund_df = _apply_preprocessing(abund_df, preprocessing_steps, hyperparameters)
+    abund_df = _apply_preprocessing(abund_df, preprocessing_steps, hyperparameters, meta_df)
     logger.info("After preprocessing: %d rows × %d cols", *abund_df.shape)
 
     if len(abund_df) < 10:
@@ -210,12 +210,12 @@ from app.services.preprocessing_steps import (
 )
 
 def _apply_preprocessing(
-    df: pd.DataFrame, steps: list[Any] | None, params: dict[str, Any]
+    df: pd.DataFrame, steps: list[Any] | None, params: dict[str, Any], meta_df: pd.DataFrame | None = None
 ) -> pd.DataFrame:
     if not steps:
         return df.copy()
 
-    feat, meta = split_features_and_metadata(df)
+    feat, meta = split_features_and_metadata(df, meta_df)
 
     for step in steps:
         if isinstance(step, str):

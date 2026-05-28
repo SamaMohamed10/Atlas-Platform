@@ -104,7 +104,7 @@ async def preview_preprocessing(
         
         from app.services.preprocessing_steps import PREPROCESSING_REGISTRY, split_features_and_metadata
 
-        feat, meta = split_features_and_metadata(df_curr)
+        feat, meta = split_features_and_metadata(df_curr, meta)
 
         step_stats = []
 
@@ -158,23 +158,11 @@ async def preview_preprocessing(
         
         def _get_preview(df_subset: pd.DataFrame) -> dict:
             cols = [str(c) for c in df_subset.columns]
-            df_head = df_subset.head(10).copy()
+            df_head = df_subset.head(50).copy()
+            df_head = df_head.replace([np.inf, -np.inf], ["inf", "-inf"]).astype(object)
+            df_head = df_head.where(df_head.notnull(), None)
             rows = df_head.to_dict(orient="records")
-            cleaned_rows = []
-            for row in rows:
-                cleaned_row = {}
-                for k, v in row.items():
-                    if isinstance(v, float):
-                        if math.isnan(v):
-                            cleaned_row[k] = None
-                        elif math.isinf(v):
-                            cleaned_row[k] = "inf" if v > 0 else "-inf"
-                        else:
-                            cleaned_row[k] = v
-                    else:
-                        cleaned_row[k] = v
-                cleaned_rows.append(cleaned_row)
-            return {"columns": cols, "rows": cleaned_rows}
+            return {"columns": cols, "rows": rows}
 
         return {
             "before": {"shape": shape_before, "preview": _get_preview(df_joined)},
