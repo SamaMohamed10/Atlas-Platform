@@ -33,6 +33,8 @@ export function NameModal({
   onConfirm: () => void;
   onClose: () => void;
 }) {
+  if (!open) return null;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 px-4">
       <div className="w-full max-w-md rounded-2xl border border-[#1e2d45] bg-[#0d1220] p-6 shadow-2xl">
