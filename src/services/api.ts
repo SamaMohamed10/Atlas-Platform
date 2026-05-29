@@ -158,6 +158,7 @@ export type ExperimentItem = {
   experiment_id: number;
   pipeline_id: number;
   experiment_name: string;
+  is_public: boolean;
   status: 'completed' | 'failed' | 'running' | string;
   model_type: string;
   model_category: string;
@@ -178,6 +179,22 @@ export type PipelineItem = {
 export type PipelineDetailResponse = {
   pipeline: PipelineItem;
   experiments: ExperimentItem[];
+};
+
+export type DashboardExperimentItem = {
+  experiment_id: number;
+  pipeline_id: number;
+  pipeline_name: string;
+  experiment_name: string;
+  is_public: boolean;
+  status: 'completed' | 'failed' | 'running' | string;
+  model_type: string | null;
+  results_type: string;
+  results: string | null;
+};
+
+export type DashboardExperimentsResponse = {
+  experiments: DashboardExperimentItem[];
 };
 
 export type RunExperimentRequest = {
@@ -261,6 +278,14 @@ export async function fetchPipelines(): Promise<PipelineItem[]> {
     headers: authHeaders(),
   });
   return handleResponse<PipelineItem[]>(res);
+}
+
+export async function fetchDashboardExperiments(): Promise<DashboardExperimentItem[]> {
+  const res = await fetch(`${BASE}/dashboard/experiments`, {
+    headers: authHeaders(),
+  });
+  const data = await handleResponse<DashboardExperimentsResponse>(res);
+  return data.experiments;
 }
 
 export type RunFromPipelineRequest = {

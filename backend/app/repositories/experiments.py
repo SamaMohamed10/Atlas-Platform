@@ -17,6 +17,7 @@ class ExperimentRepository(BaseRepository[Experiment]):
         stmt = (
             select(Experiment)
             .join(Pipeline, Experiment.pipeline_id == Pipeline.id)
+            .options(joinedload(Experiment.pipeline))
             .where(Pipeline.scientist_id == scientist_id)
             .order_by(Experiment.id.desc())
         )

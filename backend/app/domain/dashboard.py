@@ -6,6 +6,11 @@ class DashboardExperimentSummary(BaseModel):
 
     experiment_id: int
     pipeline_id: int
+    pipeline_name: str
+    experiment_name: str
+    is_public: bool
+    status: str
+    model_type: str | None = None
     results_type: str
     results: str | None
 

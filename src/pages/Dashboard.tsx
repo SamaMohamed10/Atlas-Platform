@@ -1,17 +1,16 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { ArrowRight, AlertCircle, CheckCircle, Clock, Globe, Pencil, Trash2 } from 'lucide-react';
 import { PageLayout } from '../components/layout/PageLayout';
 import { Card } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
-import {
-  ArrowRight,
-  CheckCircle, Clock, AlertCircle, Pencil, Trash2, Globe
-} from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Modal } from '../components/ui/Modal';
+import ConfirmDialog from '../components/ui/ConfirmDialog';
 import { cn } from '../utils/cn';
 import { useAuthStore } from '../store/authStore';
-import { deleteExperiment } from '../services/api';
-
+import { deleteExperiment, fetchDashboardExperiments, updateExperiment } from '../services/api';
+import type { DashboardExperimentItem } from '../services/api';
 
 const statusIcon = (status: string) => {
   if (status === 'completed') return <CheckCircle size={14} className="text-emerald-400" />;
@@ -19,81 +18,34 @@ const statusIcon = (status: string) => {
   return <AlertCircle size={14} className="text-rose-400" />;
 };
 
-type DashboardExperimentApi = {
-  experiment_id: number;
-  pipeline_id: number;
-  results_type: string;
-  results: string | null;
-};
-
-type DashboardExperimentsResponse = {
-  experiments: DashboardExperimentApi[];
-};
-
-type DashboardExperiment = {
-  id: string;
-  apiId: number;
-  pipelineId: number;
-  name: string;
-  status: 'running' | 'completed';
-  steps: string[];
-  resultsType: string;
-  results: string | null;
-  createdAt?: string;
-  duration?: string;
-};
-
-const API_BASE_URL = (import.meta.env.VITE_API_URL ?? 'http://localhost:8000').replace(/\/+$/, '');
-
-type ConfirmModalProps = {
-  open: boolean;
-  title: string;
-  description: string;
-  confirmLabel: string;
-  onConfirm: () => void;
-  onClose: () => void;
-};
-
-function ConfirmModal({ open, title, description, confirmLabel, onConfirm, onClose }: ConfirmModalProps) {
-  if (!open) return null;
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 px-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-950 p-5 shadow-xl">
-        <h3 className="text-base font-semibold text-slate-100 mb-1">{title}</h3>
-        <p className="text-xs text-slate-500 mb-4">{description}</p>
-        <div className="flex items-center justify-end gap-2 mt-5">
-          <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
-          <Button variant="danger" size="sm" onClick={onConfirm} loading={deleteBusy} disabled={deleteBusy}>
-            {confirmLabel}
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function Dashboard() {
-  const { accessToken } = useAuthStore();
   const navigate = useNavigate();
-  const [experiments, setExperiments] = useState<DashboardExperiment[]>([]);
-  const [selectedExperimentId, setSelectedExperimentId] = useState<string | null>(null);
-  const [publishedIds, setPublishedIds] = useState<string[]>([]);
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const { accessToken } = useAuthStore();
+
+  const [experiments, setExperiments] = useState<DashboardExperimentItem[]>([]);
+  const [selectedExperimentId, setSelectedExperimentId] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
 
-  const selectedExperiment = experiments.find(exp => exp.id === selectedExperimentId) ?? experiments[0];
+  const [editOpen, setEditOpen] = useState(false);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editingExperimentId, setEditingExperimentId] = useState<number | null>(null);
+  const [editExperimentName, setEditExperimentName] = useState('');
+  const [editExperimentPublic, setEditExperimentPublic] = useState(false);
+
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState<number | null>(null);
+  const [deleteBusyId, setDeleteBusyId] = useState<number | null>(null);
+  const [publishBusyId, setPublishBusyId] = useState<number | null>(null);
 
   useEffect(() => {
-    let isMounted = true;
+    let cancelled = false;
 
-    const fetchExperiments = async () => {
+    const loadExperiments = async () => {
       if (!accessToken) {
-        if (!isMounted) return;
-        setLoadError('Please sign in to load experiments.');
+        setExperiments([]);
+        setSelectedExperimentId(null);
+        setLoadError('Please sign in to view dashboard experiments.');
         setIsLoading(false);
         return;
       }
@@ -102,222 +54,328 @@ export function Dashboard() {
       setLoadError(null);
 
       try {
-        const response = await fetch(`${API_BASE_URL}/dashboard/experiments`, {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        });
-
-        if (!response.ok) {
-          let message = 'Unable to load dashboard experiments.';
-          try {
-            const payload = (await response.json()) as { detail?: string };
-            if (payload?.detail) message = payload.detail;
-          } catch {
-            // Ignore JSON parsing errors.
-          }
-          throw new Error(message);
-        }
-
-        const payload = (await response.json()) as DashboardExperimentsResponse;
-        const mapped = payload.experiments.map((exp) => {
-          const name = `Pipeline ${exp.pipeline_id}`;
-          const status = exp.results ? 'completed' : 'running';
-          return {
-            id: `exp-${exp.experiment_id}`,
-            apiId: exp.experiment_id,
-            pipelineId: exp.pipeline_id,
-            name,
-            status,
-            steps: [],
-            resultsType: exp.results_type,
-            results: exp.results,
-          } satisfies DashboardExperiment;
-        });
-
-        if (!isMounted) return;
-        setExperiments(mapped);
-        setSelectedExperimentId(mapped[0]?.id ?? null);
+        const items = await fetchDashboardExperiments();
+        if (cancelled) return;
+        setExperiments(items);
+        setSelectedExperimentId(prev => prev ?? items[0]?.experiment_id ?? null);
       } catch (error) {
-        if (!isMounted) return;
+        if (cancelled) return;
         setLoadError(error instanceof Error ? error.message : 'Unable to load dashboard experiments.');
       } finally {
-        if (!isMounted) return;
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
 
-    void fetchExperiments();
+    void loadExperiments();
 
     return () => {
-      isMounted = false;
+      cancelled = true;
     };
   }, [accessToken]);
 
-  const handleDelete = async (id: string) => {
-    const exp = experiments.find(item => item.id === id);
-    if (!exp) return;
+  const openEditModal = (experiment: DashboardExperimentItem) => {
+    setEditingExperimentId(experiment.experiment_id);
+    setEditExperimentName(experiment.experiment_name);
+    setEditExperimentPublic(experiment.is_public);
+    setEditOpen(true);
+  };
 
-    setDeleteBusy(true);
+  const handlePublish = async (experiment: DashboardExperimentItem) => {
+    const nextPublicState = !experiment.is_public;
+
+    setPublishBusyId(experiment.experiment_id);
     setLoadError(null);
+
     try {
-      await deleteExperiment(exp.apiId);
-      const next = experiments.filter(item => item.id !== id);
-      setExperiments(next);
-      setPublishedIds(prev => prev.filter(item => item !== id));
-      if (selectedExperimentId === id) setSelectedExperimentId(next[0]?.id ?? null);
+      const response = await updateExperiment(experiment.experiment_id, { is_public: nextPublicState });
+      setExperiments(prev => prev.map(item => (
+        item.experiment_id === experiment.experiment_id
+          ? {
+              ...item,
+              is_public: response.experiment.is_public,
+              experiment_name: response.experiment.experiment_name,
+            }
+          : item
+      )));
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : 'Unable to delete experiment.');
+      setLoadError(error instanceof Error ? error.message : 'Unable to publish experiment.');
     } finally {
-      setDeleteBusy(false);
+      setPublishBusyId(null);
     }
   };
 
-  const handlePublish = (id: string) => {
-    setPublishedIds(prev => prev.includes(id)
-      ? prev.filter(item => item !== id)
-      : [...prev, id]
-    );
+  const handleDelete = async () => {
+    if (!deleteTargetId) return;
+
+    setDeleteBusyId(deleteTargetId);
+    setLoadError(null);
+
+    try {
+      await deleteExperiment(deleteTargetId);
+      setExperiments(prev => {
+        const next = prev.filter(item => item.experiment_id !== deleteTargetId);
+        if (selectedExperimentId === deleteTargetId) {
+          setSelectedExperimentId(next[0]?.experiment_id ?? null);
+        }
+        return next;
+      });
+      setDeleteConfirmOpen(false);
+      setDeleteTargetId(null);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to delete experiment.');
+    } finally {
+      setDeleteBusyId(null);
+    }
   };
 
-  const openDeleteConfirm = (id: string) => {
-    setPendingDeleteId(id);
-    setConfirmDeleteOpen(true);
-  };
+  const selectedExperiment = experiments.find(item => item.experiment_id === selectedExperimentId) ?? null;
 
   return (
     <PageLayout
       title="Dashboard"
-      subtitle="Microbiome Intelligence Platform · Atlas v1.0.0-alpha"
+      subtitle="Microbiome Intelligence Platform • Atlas v1.0.0-alpha"
+      actions={
+        <Button
+          variant="primary"
+          size="sm"
+          icon={<ArrowRight size={14} />}
+          onClick={() => navigate('/pipeline')}
+        >
+          Run Pipeline
+        </Button>
+      }
     >
-      <div className="max-w-7xl mx-auto space-y-6">
+      <div className="max-w-6xl mx-auto space-y-6">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Past Experiments</p>
+            <p className="text-[11px] text-slate-600 mt-1">
+              {selectedExperiment ? `Selected: Experiment #${selectedExperiment.experiment_id}` : 'Select an experiment to edit, publish, or delete it.'}
+            </p>
+          </div>
+          <a
+            href="https://mlflow.org"
+            target="_blank"
+            rel="noreferrer"
+            className="text-sm text-cyan-400 hover:text-cyan-300 transition-colors"
+          >
+            Open MLflow →
+          </a>
+        </div>
 
         {loadError && (
-          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+          <Card className="p-4 border-rose-500/20 bg-rose-500/5 text-rose-200 text-sm">
             {loadError}
-          </div>
+          </Card>
         )}
 
-        {/* Past experiments */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-wider">Past Experiments</h3>
-            <button onClick={() => navigate('/experiments')} className="text-xs text-cyan-500 hover:text-cyan-300 transition-colors flex items-center gap-1">
-              Open MLflow <ArrowRight size={11} />
-            </button>
-          </div>
+        <div className="space-y-3">
+          {isLoading && (
+            <Card className="p-4 border-dashed border-slate-800 text-xs text-slate-500">
+              Loading experiments...
+            </Card>
+          )}
 
-          <div className="space-y-3">
-            {isLoading && (
-              <Card className="p-4 border-dashed border-slate-800 text-xs text-slate-500">
-                Loading experiments...
-              </Card>
-            )}
-            {!isLoading && experiments.length === 0 && !loadError && (
-              <Card className="p-4 border-dashed border-slate-800 text-xs text-slate-500">
-                No experiments found yet.
-              </Card>
-            )}
-            {experiments.map(exp => {
-              const isSelected = exp.id === selectedExperiment?.id;
-              return (
-                <Card
-                  key={exp.id}
-                  className={cn(
-                    'p-4 transition-all cursor-pointer',
-                    isSelected ? 'border-cyan-500/40 bg-cyan-500/5' : 'hover:border-slate-700'
-                  )}
-                  onClick={() => {
-                    setSelectedExperimentId(exp.id);
-                    navigate(`/evaluation?experiment=${encodeURIComponent(exp.apiId)}`);
-                  }}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        {statusIcon(exp.status)}
-                        <span className="text-xs font-semibold text-slate-300 leading-tight">{exp.name}</span>
-                        {publishedIds.includes(exp.id) && (
-                          <Badge variant="emerald" className="text-[9px]">Public</Badge>
-                        )}
-                      </div>
-                      <p className="text-[10px] text-slate-600 mt-1">Experiment #{exp.apiId}</p>
+          {!isLoading && experiments.length === 0 && !loadError && (
+            <Card className="p-4 border-dashed border-slate-800 text-xs text-slate-500">
+              No experiments found yet.
+            </Card>
+          )}
+
+          {experiments.map(experiment => {
+            const isSelected = experiment.experiment_id === selectedExperimentId;
+            const isDeleteLoading = deleteBusyId === experiment.experiment_id;
+            const isPublishLoading = publishBusyId === experiment.experiment_id;
+
+            return (
+              <Card
+                key={experiment.experiment_id}
+                className={cn(
+                  'p-4 transition-all cursor-pointer',
+                  isSelected ? 'border-cyan-500/40 bg-cyan-500/5' : 'hover:border-slate-700'
+                )}
+                onClick={() => {
+                  setSelectedExperimentId(experiment.experiment_id);
+                  navigate(`/evaluation?experiment=${encodeURIComponent(String(experiment.experiment_id))}`);
+                }}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      {statusIcon(experiment.status)}
+                      <span className="text-xs font-semibold text-slate-300 leading-tight truncate">
+                        {experiment.pipeline_name}
+                      </span>
+                      {experiment.is_public && (
+                        <Badge variant="emerald" className="text-[9px]">
+                          Public
+                        </Badge>
+                      )}
                     </div>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        icon={<Pencil size={12} />}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          navigate(`/pipeline?name=${encodeURIComponent(exp.name)}`);
-                        }}
-                      >
-                        Edit
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        icon={<Globe size={12} />}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          handlePublish(exp.id);
-                        }}
-                      >
-                        {publishedIds.includes(exp.id) ? 'Unpublish' : 'Publish'}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        icon={<Trash2 size={12} />}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          openDeleteConfirm(exp.id);
-                        }}
-                      >
-                        Delete
-                      </Button>
-                    </div>
+                    <p className="text-[10px] text-slate-500 mt-1 truncate">
+                      {experiment.experiment_name}
+                    </p>
+                    <p className="text-[10px] text-slate-600 mt-0.5">Experiment #{experiment.experiment_id}</p>
                   </div>
-                  <div className="flex flex-wrap gap-1 mt-3">
-                    {exp.steps.length === 0 && (
-                      <Badge variant="muted" className="text-[9px] px-1.5 py-0.5">No steps reported</Badge>
-                    )}
-                    {exp.steps.slice(0, 3).map(step => (
-                      <Badge key={step} variant="muted" className="text-[9px] px-1.5 py-0.5">{step.replace('_', ' ')}</Badge>
-                    ))}
-                    {exp.steps.length > 3 && (
-                      <Badge variant="muted" className="text-[9px] px-1.5 py-0.5">+{exp.steps.length - 3}</Badge>
-                    )}
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<Pencil size={12} />}
+                      onClick={event => {
+                        event.stopPropagation();
+                        openEditModal(experiment);
+                      }}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<Globe size={12} />}
+                      onClick={event => {
+                        event.stopPropagation();
+                        void handlePublish(experiment);
+                      }}
+                      disabled={isPublishLoading || isDeleteLoading}
+                      loading={isPublishLoading}
+                    >
+                      {experiment.is_public ? 'Unpublish' : 'Publish'}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<Trash2 size={12} />}
+                      onClick={event => {
+                        event.stopPropagation();
+                        setDeleteTargetId(experiment.experiment_id);
+                        setDeleteConfirmOpen(true);
+                      }}
+                      loading={isDeleteLoading}
+                      disabled={isDeleteLoading || isPublishLoading}
+                    >
+                      Delete
+                    </Button>
                   </div>
-                  {(exp.createdAt || exp.duration) && (
-                    <div className="flex items-center justify-between mt-3 text-[10px] text-slate-600">
-                      <span>{exp.createdAt ? new Date(exp.createdAt).toLocaleDateString() : '—'}</span>
-                      <span>{exp.duration ?? 'Active run'}</span>
-                    </div>
-                  )}
-                </Card>
-              );
-            })}
-          </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1 mt-3">
+                  <Badge variant="muted" className="text-[9px] px-1.5 py-0.5">
+                    Model: {experiment.model_type ?? '—'}
+                  </Badge>
+                  <Badge variant="muted" className="text-[9px] px-1.5 py-0.5">
+                    {experiment.status}
+                  </Badge>
+                  <Badge variant="muted" className="text-[9px] px-1.5 py-0.5">
+                    {experiment.results_type}
+                  </Badge>
+                </div>
+              </Card>
+            );
+          })}
         </div>
       </div>
 
-      <ConfirmModal
-        open={confirmDeleteOpen}
+      <Modal
+        open={editOpen}
+        onClose={() => {
+          setEditOpen(false);
+          setEditingExperimentId(null);
+        }}
+        title="Edit experiment"
+        description="Rename the experiment and choose whether it should be public."
+        className="w-full max-w-md"
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="text-xs text-slate-400 mb-1 block">Experiment name</label>
+            <input
+              value={editExperimentName}
+              onChange={e => setEditExperimentName(e.target.value)}
+              className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+              placeholder="Enter a new experiment name"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={editExperimentPublic}
+              onChange={e => setEditExperimentPublic(e.target.checked)}
+              className="w-4 h-4 rounded border-slate-700 bg-slate-900"
+            />
+            Public experiment
+          </label>
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button variant="ghost" size="sm" onClick={() => setEditOpen(false)} disabled={editBusy}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={editBusy}
+              onClick={async () => {
+                if (!editingExperimentId) return;
+
+                const nextName = editExperimentName.trim();
+                if (!nextName) {
+                  setLoadError('Experiment name is required.');
+                  return;
+                }
+
+                setEditBusy(true);
+                setLoadError(null);
+
+                try {
+                  const response = await updateExperiment(editingExperimentId, {
+                    experiment_name: nextName,
+                    is_public: editExperimentPublic,
+                  });
+
+                  setExperiments(prev => prev.map(item => (
+                    item.experiment_id === editingExperimentId
+                      ? {
+                          ...item,
+                          experiment_name: response.experiment.experiment_name,
+                          is_public: response.experiment.is_public,
+                        }
+                      : item
+                  )));
+                  setEditOpen(false);
+                  setEditingExperimentId(null);
+                } catch (error) {
+                  setLoadError(error instanceof Error ? error.message : 'Unable to update experiment.');
+                } finally {
+                  setEditBusy(false);
+                }
+              }}
+            >
+              Save
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={deleteConfirmOpen}
         title="Delete experiment"
-        description="This removes the experiment from your workspace. This action cannot be undone."
+        description={
+          deleteTargetId
+            ? `Are you sure you want to permanently delete experiment #${deleteTargetId}? This cannot be undone.`
+            : 'Are you sure you want to permanently delete this experiment? This cannot be undone.'
+        }
         confirmLabel="Delete"
-        onClose={() => setConfirmDeleteOpen(false)}
-        onConfirm={() => {
-          if (!pendingDeleteId) return;
-          void handleDelete(pendingDeleteId).finally(() => {
-            setConfirmDeleteOpen(false);
-            setPendingDeleteId(null);
-          });
+        danger
+        onClose={() => {
+          setDeleteConfirmOpen(false);
+          setDeleteTargetId(null);
+        }}
+        onConfirm={async () => {
+          await handleDelete();
         }}
       />
     </PageLayout>
   );
 }
-
