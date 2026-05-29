@@ -83,6 +83,6 @@ export function NameModal({
           </Button>
         </div>
       </div>
-    </Modal>
+    </div>
   );
 }
