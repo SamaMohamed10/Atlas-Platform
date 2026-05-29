@@ -12,6 +12,7 @@ import type { DatasetItem, DatasetColumn, PreprocessingStepInstance } from '../s
 import { MODEL_CATEGORIES, type ModelCategoryConfig } from '../components/pipeline/modelConfig';
 import { fetchPipelines, deletePipeline } from '../services/api';
 import { PreprocessingPipeline } from '../components/pipeline/PreprocessingPipeline';
+import ConfirmDialog from '../components/ui/ConfirmDialog';
 import { ModelCategoryPicker } from '../components/pipeline/ModelCategoryPicker';
 import { PreviewModal } from '../components/pipeline/PreviewModal';
 import { NameModal } from './NameModal';
@@ -168,6 +169,7 @@ export function Pipeline() {
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteSelectedId, setDeleteSelectedId] = useState<number | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [confirmDeleteTemplateOpen, setConfirmDeleteTemplateOpen] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -493,6 +495,7 @@ export function Pipeline() {
       )}
       {/* Delete template modal */}
       {deleteModalOpen && (
+        <>
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 px-4">
           <div className="w-full max-w-md rounded-2xl border border-[#1e2d45] bg-[#0d1220] p-6 shadow-2xl">
             <div className="flex items-center justify-between mb-3">
@@ -512,24 +515,37 @@ export function Pipeline() {
             </div>
             <div className="flex items-center justify-end gap-2 mt-5">
               <Button variant="ghost" size="sm" onClick={() => setDeleteModalOpen(false)} disabled={deleteBusy}>Cancel</Button>
-              <Button variant="primary" size="sm" onClick={async () => {
+              <Button variant="primary" size="sm" onClick={() => {
                 if (!deleteSelectedId) return;
-                if (!confirm('Are you sure you want to permanently delete this template and its experiments?')) return;
-                setDeleteBusy(true);
-                try {
-                  await deletePipeline(deleteSelectedId);
-                  setTemplates(prev => prev.filter(p => p.pipeline_id !== deleteSelectedId));
-                  setDeleteModalOpen(false);
-                  addToast('Template deleted.', 'success');
-                } catch (err) {
-                  addToast(err instanceof Error ? err.message : 'Failed to delete template', 'error');
-                } finally {
-                  setDeleteBusy(false);
-                }
+                setConfirmDeleteTemplateOpen(true);
               }} loading={deleteBusy} className="bg-rose-600 hover:bg-rose-700">Delete</Button>
             </div>
           </div>
         </div>
+      <ConfirmDialog
+        open={confirmDeleteTemplateOpen}
+        title="Delete template"
+        description="Are you sure you want to permanently delete this template and its experiments?"
+        confirmLabel="Delete"
+        danger
+        onClose={() => setConfirmDeleteTemplateOpen(false)}
+        onConfirm={async () => {
+          if (!deleteSelectedId) return;
+          setConfirmDeleteTemplateOpen(false);
+          setDeleteBusy(true);
+          try {
+            await deletePipeline(deleteSelectedId);
+            setTemplates(prev => prev.filter(p => p.pipeline_id !== deleteSelectedId));
+            setDeleteModalOpen(false);
+            addToast('Template deleted.', 'success');
+          } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to delete template', 'error');
+          } finally {
+            setDeleteBusy(false);
+          }
+        }}
+      />
+        </>
       )}
       <PreviewModal open={previewOpen} onClose={() => setPreviewOpen(false)} dataId={selectedDatasetId} steps={steps} columns={columns} />
 

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
+import ConfirmDialog from '../ui/ConfirmDialog';
 import { Eye, Plus, Sliders, Zap } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { PREPROCESSING_STEP_DEFS, colorMap } from '../../types';
@@ -98,6 +99,21 @@ export function PreprocessingPipeline({ steps, setSteps, stepStats, validationEr
   const [dragEnabled, setDragEnabled] = useState<string | null>(null);
   const [addStepOpen, setAddStepOpen] = useState(false);
   const [expandedCodeIds, setExpandedCodeIds] = useState<Set<string>>(new Set());
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmTitle, setConfirmTitle] = useState('');
+  const [confirmDesc, setConfirmDesc] = useState('');
+  const [confirmAction, setConfirmAction] = useState<(() => void | Promise<void>) | null>(null);
+  const [confirmDanger, setConfirmDanger] = useState(false);
+  const [confirmLabel, setConfirmLabel] = useState('Confirm');
+
+  const showConfirm = (title: string, desc: string, action: () => void | Promise<void>, danger = false, label = 'Confirm') => {
+    setConfirmTitle(title);
+    setConfirmDesc(desc);
+    setConfirmAction(() => action);
+    setConfirmDanger(danger);
+    setConfirmLabel(label);
+    setConfirmOpen(true);
+  };
 
   // Step manipulation helpers
   const addStep = (type: string) => {
@@ -132,7 +148,16 @@ export function PreprocessingPipeline({ steps, setSteps, stepStats, validationEr
   const handleSelectAll = (checked: boolean) =>
     setSelectedIds(checked ? new Set(steps.map(s => s.id)) : new Set());
 
-  const handleDeleteSelected = () => { setSteps(prev => prev.filter(s => !selectedIds.has(s.id))); setSelectedIds(new Set()); };
+  const handleDeleteSelected = () => {
+    if (selectedIds.size === 0) return;
+    showConfirm(
+      `Delete ${selectedIds.size} step(s)?`,
+      'Permanently delete the selected steps. This action cannot be undone.',
+      () => { setSteps(prev => prev.filter(s => !selectedIds.has(s.id))); setSelectedIds(new Set()); },
+      true,
+      'Delete'
+    );
+  };
 
   const handleToggleEnabledSelected = () =>
     setSteps(prev => prev.map(s => selectedIds.has(s.id) ? { ...s, enabled: !s.enabled } : s));
@@ -285,7 +310,9 @@ export function PreprocessingPipeline({ steps, setSteps, stepStats, validationEr
               onToggleExpand={() => setExpandedId(expandedId === step.id ? null : step.id)}
               onToggleSelect={() => setSelectedIds(prev => { const n = new Set(prev); n.has(step.id) ? n.delete(step.id) : n.add(step.id); return n; })}
               onToggleEnabled={val => setSteps(prev => prev.map(s => s.id === step.id ? { ...s, enabled: val } : s))}
-              onDelete={() => deleteStep(step.id)}
+              onDelete={() => {
+                showConfirm('Delete step', 'Permanently delete this step? This cannot be undone.', () => deleteStep(step.id), true, 'Delete');
+              }}
               onParamChange={(key, val) => updateParam(step.id, key, val)}
               onToggleCode={() => toggleCodeView(step.id)}
               onAutoAddZeroReplacement={() => autoAddBefore(step.id, 'multiplicative_replacement', { delta: 1e-6 })}
@@ -301,6 +328,19 @@ export function PreprocessingPipeline({ steps, setSteps, stepStats, validationEr
           );
         })}
       </div>
+      <ConfirmDialog
+        open={confirmOpen}
+        title={confirmTitle}
+        description={confirmDesc}
+        confirmLabel={confirmLabel}
+        danger={confirmDanger}
+        onClose={() => setConfirmOpen(false)}
+        onConfirm={() => {
+          if (!confirmAction) { setConfirmOpen(false); return; }
+          const res = confirmAction();
+          Promise.resolve(res).finally(() => setConfirmOpen(false));
+        }}
+      />
     </div>
   );
 }

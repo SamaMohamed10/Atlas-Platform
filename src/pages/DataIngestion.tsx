@@ -6,6 +6,7 @@ import { Card, CardBody, CardHeader } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { StepIndicator } from '../components/ui/StepIndicator';
+import ConfirmDialog from '../components/ui/ConfirmDialog';
 import {
   FileText, Table, ChevronRight,
   CheckCircle, AlertCircle, Trash2,
@@ -150,6 +151,21 @@ export function DataIngestion() {
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteSelectedId, setDeleteSelectedId] = useState<number | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmTitle, setConfirmTitle] = useState('');
+  const [confirmDesc, setConfirmDesc] = useState('');
+  const [confirmAction, setConfirmAction] = useState<(() => void | Promise<void>) | null>(null);
+  const [confirmDanger, setConfirmDanger] = useState(false);
+  const [confirmLabel, setConfirmLabel] = useState('Confirm');
+
+  const showConfirm = (title: string, desc: string, action: () => void | Promise<void>, danger = false, label = 'Confirm') => {
+    setConfirmTitle(title);
+    setConfirmDesc(desc);
+    setConfirmAction(() => action);
+    setConfirmDanger(danger);
+    setConfirmLabel(label);
+    setConfirmOpen(true);
+  };
 
   useEffect(() => {
     fetchDatasets()
@@ -209,16 +225,18 @@ export function DataIngestion() {
   };
 
   const removeFile = (type: string) => {
-    setSavedToDatabase(false);
-    setUploadError(null);
-    setIngestionResult(null);
-    setFiles(prev => prev.filter(f => f.type !== type));
-    if (type === 'metadata') {
-      setMetadataColumns([]);
-      setSampleIdColumn('');
-      setPatientIdColumn('');
-      setColumnParseError(null);
-    }
+    showConfirm('Remove file', 'Permanently remove this file from the current upload?', () => {
+      setSavedToDatabase(false);
+      setUploadError(null);
+      setIngestionResult(null);
+      setFiles(prev => prev.filter(f => f.type !== type));
+      if (type === 'metadata') {
+        setMetadataColumns([]);
+        setSampleIdColumn('');
+        setPatientIdColumn('');
+        setColumnParseError(null);
+      }
+    }, false, 'Remove');
   };
 
   // ── Upload to backend ─────────────────────────────────────────────────────
@@ -419,23 +437,25 @@ export function DataIngestion() {
                         size="sm"
                         loading={deleteBusy}
                         className="bg-rose-600 hover:bg-rose-700"
-                        onClick={async () => {
+                        onClick={() => {
                           if (!deleteSelectedId) return;
-                          setDeleteBusy(true);
-                          try {
-                            await deleteDataset(deleteSelectedId);
-                            setSavedDatasets(prev => prev.filter(d => d.data_id !== deleteSelectedId));
-                            if (currentActiveDataset === deleteSelectedId) {
-                              setState({ activeDatasetId: null, activeDatasetName: null });
+                          showConfirm('Delete dataset', 'Permanently delete the selected dataset and its experiments?', async () => {
+                            setDeleteBusy(true);
+                            try {
+                              await deleteDataset(deleteSelectedId);
+                              setSavedDatasets(prev => prev.filter(d => d.data_id !== deleteSelectedId));
+                              if (currentActiveDataset === deleteSelectedId) {
+                                setState({ activeDatasetId: null, activeDatasetName: null });
+                              }
+                              setDeleteModalOpen(false);
+                              setDeleteSelectedId(null);
+                              window.alert('Dataset deleted.');
+                            } catch (err) {
+                              window.alert(err instanceof Error ? err.message : 'Failed to delete dataset');
+                            } finally {
+                              setDeleteBusy(false);
                             }
-                            setDeleteModalOpen(false);
-                            setDeleteSelectedId(null);
-                            window.alert('Dataset deleted.');
-                          } catch (err) {
-                            window.alert(err instanceof Error ? err.message : 'Failed to delete dataset');
-                          } finally {
-                            setDeleteBusy(false);
-                          }
+                          }, true, 'Delete');
                         }}
                       >
                         Delete
@@ -836,6 +856,19 @@ export function DataIngestion() {
           </div>
         )}
       </div>
+      <ConfirmDialog
+        open={confirmOpen}
+        title={confirmTitle}
+        description={confirmDesc}
+        confirmLabel={confirmLabel}
+        danger={confirmDanger}
+        onClose={() => setConfirmOpen(false)}
+        onConfirm={() => {
+          if (!confirmAction) { setConfirmOpen(false); return; }
+          const res = confirmAction();
+          Promise.resolve(res).finally(() => setConfirmOpen(false));
+        }}
+      />
     </PageLayout>
   );
 }
