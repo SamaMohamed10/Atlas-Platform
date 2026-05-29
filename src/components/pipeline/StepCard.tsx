@@ -1,10 +1,10 @@
-import { Card } from '../../components/ui/Card';
-import { Badge } from '../../components/ui/Badge';
-import { Slider } from '../../components/ui/Slider';
-import { Toggle } from '../../components/ui/Toggle';
+import { Card } from '../ui/Card';
+import { Badge } from '../ui/Badge';
+import { Slider } from '../ui/Slider';
+import { Toggle } from '../ui/Toggle';
 import { AlertCircle, ChevronDown, ChevronUp, GripVertical, Plus, Terminal, Trash2 } from 'lucide-react';
 import { cn } from '../../utils/cn';
-import { PREPROCESSING_STEP_DEFS, colorMap } from './types';
+import { PREPROCESSING_STEP_DEFS, colorMap } from '../../types';
 import { getPythonCodeSnippet } from './utils';
 import { SearchableColumnSelect } from './SearchableColumnSelect';
 import type { PreprocessingStepInstance, DatasetColumn } from '../../services/api';
@@ -59,7 +59,7 @@ export function StepCard({
       key={step.id}
       id={`step-card-${step.id}`}
       className={cn(
-        'overflow-hidden transition-all',
+        'overflow-visible transition-all',
         errors.length > 0 ? 'border-rose-500/50 bg-rose-500/5 shadow-[0_0_12px_rgba(239,68,68,0.1)]'
           : (isOn ? c.border : 'border-slate-800/50 opacity-80'),
         isDragging ? 'border-dashed border-cyan-500 bg-cyan-500/5' : ''
@@ -71,7 +71,7 @@ export function StepCard({
       onDragEnd={onDragEnd}
     >
       {/* Header row */}
-      <div onClick={onToggleExpand} className="flex items-center gap-3 px-4 py-3.5 cursor-pointer hover:bg-slate-900/10 transition-colors">
+      <div onClick={onToggleExpand} className="flex items-center gap-3 px-4 py-3.5 cursor-pointer hover:bg-slate-900/10 transition-colors rounded-t-2xl">
         <div className="flex items-center gap-2.5 shrink-0" onClick={e => e.stopPropagation()}>
           <div
             onMouseEnter={onMouseEnterHandle}
@@ -156,7 +156,7 @@ export function StepCard({
 
       {/* Expanded body */}
       {isExpanded && (
-        <div className="border-t border-slate-800/60 px-5 py-4 space-y-4 bg-slate-900/30">
+        <div className="border-t border-slate-800/60 px-5 py-4 space-y-4 bg-slate-900/30 rounded-b-2xl">
           <p className="text-xs text-slate-500 leading-relaxed">{def.detail}</p>
 
           {/* Validation errors */}
@@ -204,6 +204,32 @@ export function StepCard({
             </div>
           )}
 
+          {['rarefaction', 'relative_abundance'].includes(step.type) && stats?.extra && (
+            <div className={cn(
+              "text-[11px] border rounded-xl p-3 mb-3 flex flex-col gap-1.5",
+              (stats.extra.dataType as string) === 'Relative Abundance'
+                ? "bg-rose-500/10 border-rose-500/20 text-rose-350"
+                : "bg-emerald-500/5 border-emerald-500/20 text-emerald-400"
+            )}>
+              <div className="flex items-center gap-1.5 font-semibold">
+                <div className={cn("w-1.5 h-1.5 rounded-full animate-pulse", 
+                  (stats.extra.dataType as string) === 'Relative Abundance' ? "bg-rose-450" : "bg-emerald-400"
+                )} />
+                <span>Sequencing Depth Profile: {stats.extra.dataType as string}</span>
+              </div>
+              <div className="text-[10px] text-slate-400 grid grid-cols-2 gap-2 mt-0.5">
+                <div>
+                  <span className="text-slate-500 block uppercase text-[9px] tracking-wider font-semibold">Mean Depth</span>
+                  {stats.extra.meanReadsPerSample !== undefined ? Math.round(Number(stats.extra.meanReadsPerSample)).toLocaleString() : 'N/A'} reads
+                </div>
+                <div>
+                  <span className="text-slate-500 block uppercase text-[9px] tracking-wider font-semibold">Min Depth</span>
+                  {stats.extra.minReadsPerSample !== undefined ? Math.round(Number(stats.extra.minReadsPerSample)).toLocaleString() : 'N/A'} reads
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Python code toggle */}
           <div className="border-t border-slate-800/40 pt-3.5">
             <button type="button" onClick={onToggleCode}
@@ -239,8 +265,15 @@ function StepParams({ step, columns, columnsLoading, onParamChange }: {
   const set = (key: string, val: unknown) => onParamChange(key, val);
 
   if (step.type === 'rarefaction') return (
-    <Slider label="Minimum Read Count" min={1000} max={50000} step={1000}
-      value={p.minReadCount ?? 10000} onChange={v => set('minReadCount', v)} color="cyan" />
+    <div className="space-y-3">
+      <Slider label="Minimum Read Count" min={1000} max={50000} step={1000}
+        value={p.minReadCount ?? 10000} onChange={v => set('minReadCount', v)} color="cyan" />
+      <div className="space-y-1">
+        <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1 block">Read Count Column (Optional)</span>
+        <SearchableColumnSelect value={p.readCountCol || ''} columns={columns} isLoading={columnsLoading}
+          onChange={v => set('readCountCol', v)} placeholder="Dynamic sum of features (Default)" />
+      </div>
+    </div>
   );
 
   if (step.type === 'prevalence') return (
@@ -296,6 +329,14 @@ function StepParams({ step, columns, columnsLoading, onParamChange }: {
       <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1 block">Reference Column</span>
       <SearchableColumnSelect value={p.referenceCol || ''} columns={columns} isLoading={columnsLoading}
         onChange={v => set('referenceCol', v)} placeholder="Select reference column..." />
+    </div>
+  );
+
+  if (step.type === 'batch_correction') return (
+    <div className="space-y-1">
+      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1 block">Batch Column (Metadata)</span>
+      <SearchableColumnSelect value={p.batchCol || ''} columns={columns.filter(c => c.category === 'metadata')} isLoading={columnsLoading}
+        onChange={v => set('batchCol', v)} placeholder="Select batch column..." />
     </div>
   );
 

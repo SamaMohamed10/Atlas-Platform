@@ -9,16 +9,16 @@ import { cn } from '../utils/cn';
 import { getState, useAppStore, loadExperiments } from '../store/appStore';
 import { fetchDatasets, fetchDatasetColumns, previewPreprocessing, saveOrRunPipeline, runExperiment } from '../services/api';
 import type { DatasetItem, DatasetColumn, PreprocessingStepInstance } from '../services/api';
-import { MODEL_CATEGORIES, type ModelCategoryConfig } from './pipeline/modelConfig';
+import { MODEL_CATEGORIES, type ModelCategoryConfig } from '../components/pipeline/modelConfig';
 import { fetchPipelines, deletePipeline } from '../services/api';
-import { PreprocessingPipeline } from './pipeline/PreprocessingPipeline';
-import { ModelCategoryPicker } from './pipeline/ModelCategoryPicker';
-import { PreviewModal } from './pipeline/PreviewModal';
+import { PreprocessingPipeline } from '../components/pipeline/PreprocessingPipeline';
+import { ModelCategoryPicker } from '../components/pipeline/ModelCategoryPicker';
+import { PreviewModal } from '../components/pipeline/PreviewModal';
 import { NameModal } from './NameModal';
 
 // Re-export types/defs that external code may reference
-export { PREPROCESSING_STEP_DEFS } from './pipeline/types';
-export type { PreprocessingStepDef } from './pipeline/types';
+export { PREPROCESSING_STEP_DEFS } from '../types';
+export type { PreprocessingStepDef } from '../types';
 
 // ─── Toast types ───────────────────────────────────────────────────────────────
 
@@ -83,6 +83,10 @@ export function Pipeline() {
     steps.forEach((step, idx) => {
       if (!step.enabled) return;
       const errs: string[] = [];
+      const previewErr = stepStats[step.id]?.error;
+      if (previewErr) {
+        errs.push(`Execution error: ${previewErr}`);
+      }
       if (['clr_ilr', 'alr_transform', 'ilr_transform'].includes(step.type)) {
         const hasZero = steps.slice(0, idx).some(s => s.enabled && ['zero_inflation', 'multiplicative_replacement'].includes(s.type));
         if (!hasZero) errs.push('Requires a preceding Zero Replacement step (Simple Pseudo-count or Multiplicative Replacement).');
@@ -92,6 +96,21 @@ export function Pipeline() {
         if (!hasDropEmpty) errs.push("Requires a preceding 'Drop Empty Samples' step to guarantee non-zero compositions.");
       }
       if (step.type === 'alr_transform' && !step.params.referenceCol) errs.push('Please select a reference column.');
+      if (step.type === 'rarefaction') {
+        const precededByNorm = steps.slice(0, idx).some(s => s.enabled && ['relative_abundance', 'clr_ilr', 'alr_transform', 'ilr_transform', 'log10_transform'].includes(s.type));
+        if (precededByNorm) {
+          errs.push('Rarefaction must be applied to raw counts and cannot be placed after normalization or transformation steps.');
+        }
+      }
+      if (step.type === 'relative_abundance') {
+        const precededByNorm = steps.slice(0, idx).some(s => s.enabled && ['clr_ilr', 'alr_transform', 'ilr_transform', 'log10_transform'].includes(s.type));
+        if (precededByNorm) {
+          errs.push('Relative Abundance must be applied to raw counts and cannot be placed after log-ratio or log transformations.');
+        }
+      }
+      if (step.type === 'batch_correction' && !step.params.batchCol) {
+        errs.push('Please select a batch column from metadata.');
+      }
       if (step.type === 'custom_filter') {
         if (!step.params.column) errs.push('Please select a column to filter.');
         if (step.params.value === '' || step.params.value === undefined) errs.push('Please provide a filter value.');
@@ -104,7 +123,7 @@ export function Pipeline() {
       if (errs.length) errors[step.id] = errs;
     });
     return errors;
-  }, [steps, columns]);
+  }, [steps, columns, stepStats]);
 
   const totalErrorsCount = Object.values(validationErrors).reduce((a, e) => a + e.length, 0);
 

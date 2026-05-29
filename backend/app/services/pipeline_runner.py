@@ -50,7 +50,7 @@ async def run_experiment_pipeline(
         logger.info("After metadata join: %d rows × %d cols", *abund_df.shape)
 
     # 3. Preprocess numeric features only
-    abund_df = _apply_preprocessing(abund_df, preprocessing_steps, hyperparameters)
+    abund_df = _apply_preprocessing(abund_df, preprocessing_steps, hyperparameters, meta_df)
     logger.info("After preprocessing: %d rows × %d cols", *abund_df.shape)
 
     if len(abund_df) < 10:
@@ -200,19 +200,22 @@ def _find_col(df: pd.DataFrame, candidates: list[str]) -> str | None:
 # ─── Preprocessing ─────────────────────────────────────────────────────────────
 
 
+from app.services.preprocessing_steps import (
+    PREPROCESSING_REGISTRY,
+    _clr_transform,
+    _multiplicative_replacement,
+    _alr_transform,
+    _ilr_transform,
+    split_features_and_metadata,
+)
+
 def _apply_preprocessing(
-    df: pd.DataFrame, steps: list[Any] | None, params: dict[str, Any]
+    df: pd.DataFrame, steps: list[Any] | None, params: dict[str, Any], meta_df: pd.DataFrame | None = None
 ) -> pd.DataFrame:
     if not steps:
         return df.copy()
 
-    # Meta cols are non-numeric + known numeric meta
-    _meta_numeric = {"Age", "BMI", "SSPG"}
-    meta_cols = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c]) or c in _meta_numeric]
-    feat_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c]) and c not in _meta_numeric]
-
-    feat = df[feat_cols].copy()
-    meta = df[meta_cols].copy()
+    feat, meta = split_features_and_metadata(df, meta_df)
 
     for step in steps:
         if isinstance(step, str):
@@ -229,167 +232,12 @@ def _apply_preprocessing(
         if not enabled:
             continue
 
-        if step_type == "rarefaction":
-            min_reads = float(step_params.get("minReadCount", 10_000))
-            keep = feat.sum(axis=1) >= min_reads
-            feat, meta = feat[keep], meta[keep]
-
-        elif step_type == "prevalence":
-            prev_type = step_params.get("prevalenceType", "percentage")
-            if prev_type == "percentage":
-                min_pct = float(step_params.get("minPrevalencePct", 10)) / 100.0
-                prev = (feat > 0).mean(axis=0)
-                feat = feat.loc[:, prev >= min_pct]
-            else:
-                min_count = int(step_params.get("minPrevalenceCount", 5))
-                prev_count = (feat > 0).sum(axis=0)
-                feat = feat.loc[:, prev_count >= min_count]
-
-        elif step_type == "clr_ilr":
-            feat = _clr_transform(feat)
-
-        elif step_type == "alr_transform":
-            ref_col = step_params.get("referenceCol")
-            feat = _alr_transform(feat, ref_col)
-
-        elif step_type == "ilr_transform":
-            feat = _ilr_transform(feat)
-
-        elif step_type == "zero_inflation":
-            epsilon = float(step_params.get("epsilon", 1e-6))
-            feat = feat + epsilon
-
-        elif step_type == "multiplicative_replacement":
-            delta = float(step_params.get("delta", 1e-6))
-            feat = _multiplicative_replacement(feat, delta)
-
-        elif step_type == "batch_correction":
-            feat = feat - feat.median(axis=0)
-
-        elif step_type == "custom_filter":
-            col = step_params.get("column")
-            op = step_params.get("operator", "==")
-            val = step_params.get("value")
-            if col:
-                target_series = None
-                if col in feat.columns:
-                    target_series = feat[col]
-                elif col in meta.columns:
-                    target_series = meta[col]
-                elif col in df.columns:
-                    target_series = df[col]
-
-                if target_series is not None:
-                    try:
-                        if pd.api.types.is_numeric_dtype(target_series):
-                            val_coerced = float(val) if val is not None and val != "" else 0.0
-                        else:
-                            val_coerced = str(val)
-                    except ValueError:
-                        val_coerced = str(val)
-
-                    if op == "==":
-                        keep = target_series == val_coerced
-                    elif op == "!=":
-                        keep = target_series != val_coerced
-                    elif op == "<":
-                        keep = target_series < float(val_coerced)
-                    elif op == ">":
-                        keep = target_series > float(val_coerced)
-                    elif op == "<=":
-                        keep = target_series <= float(val_coerced)
-                    elif op == ">=":
-                        keep = target_series >= float(val_coerced)
-                    elif op == "contains":
-                        keep = target_series.astype(str).str.contains(str(val), case=False, na=False)
-                    else:
-                        keep = pd.Series(True, index=target_series.index)
-
-                    keep = keep.reindex(feat.index, fill_value=False)
-                    feat, meta = feat[keep], meta[keep]
-
-        elif step_type == "drop_empty_samples":
-            empty_samples = (feat == 0).all(axis=1)
-            feat = feat.loc[~empty_samples]
-            meta = meta.loc[~empty_samples]
-
-        elif step_type == "drop_empty_features":
-            empty_features = (feat == 0).all(axis=0)
-            feat = feat.loc[:, ~empty_features]
-
-        elif step_type == "variance_filter":
-            min_var = float(step_params.get("minVariance", 1e-4))
-            var_series = feat.var(axis=0)
-            feat = feat.loc[:, var_series >= min_var]
-
-        elif step_type == "relative_abundance":
-            row_sums = feat.sum(axis=1)
-            row_sums = np.where(row_sums == 0, 1.0, row_sums)
-            feat = feat.div(row_sums, axis=0)
-
-        elif step_type == "log10_transform":
-            pseudo = float(step_params.get("pseudo_count", 1.0))
-            feat = np.log10(feat + pseudo)
+        step_func = PREPROCESSING_REGISTRY.get(step_type)
+        if step_func:
+            feat, meta, _ = step_func(feat, meta, step_params, df)
 
     # Concat maintaining indices
     return pd.concat([meta, feat], axis=1)
-
-
-def _clr_transform(df: pd.DataFrame) -> pd.DataFrame:
-    vals = df.values.astype(float)
-    vals = np.where(vals <= 0, 1e-9, vals)
-    log_v = np.log(vals)
-    clr_v = log_v - log_v.mean(axis=1, keepdims=True)
-    return pd.DataFrame(clr_v, index=df.index, columns=df.columns)
-
-
-def _multiplicative_replacement(df: pd.DataFrame, delta: float = 1e-6) -> pd.DataFrame:
-    vals = df.values.astype(float)
-    n_samples, n_features = vals.shape
-    new_vals = vals.copy()
-    for i in range(n_samples):
-        row = vals[i]
-        row_sum = row.sum()
-        if row_sum == 0:
-            raise ValueError(f"Sample at row {i+1} has 0 reads. Filter out low-depth samples first.")
-        prop = row / row_sum
-        zeros = (prop == 0)
-        n_zeros = zeros.sum()
-        if n_zeros == 0:
-            continue
-        row_delta = delta if n_zeros * delta < 1.0 else 0.5 / n_zeros
-        replaced = np.zeros_like(prop)
-        replaced[zeros] = row_delta
-        replaced[~zeros] = prop[~zeros] * (1.0 - n_zeros * row_delta)
-        new_vals[i] = replaced * row_sum
-    return pd.DataFrame(new_vals, index=df.index, columns=df.columns)
-
-
-def _alr_transform(df: pd.DataFrame, ref_col: str | None = None) -> pd.DataFrame:
-    vals = df.values.astype(float)
-    ref_idx = df.columns.get_loc(ref_col) if ref_col in df.columns else -1
-    ref_val = np.where(vals[:, [ref_idx]] <= 0, 1e-9, vals[:, [ref_idx]])
-    safe_vals = np.where(vals <= 0, 1e-9, vals)
-    alr_vals = np.log(safe_vals) - np.log(ref_val)
-    cols = [c for i, c in enumerate(df.columns) if i != (ref_idx if ref_idx >= 0 else len(df.columns) + ref_idx)]
-    alr_vals = np.delete(alr_vals, ref_idx, axis=1)
-    return pd.DataFrame(alr_vals, index=df.index, columns=cols)
-
-
-def _ilr_transform(df: pd.DataFrame) -> pd.DataFrame:
-    vals = df.values.astype(float)
-    n, d = vals.shape
-    if d <= 1:
-        return df
-    V = np.zeros((d, d - 1))
-    for i in range(d - 1):
-        h = i + 1
-        V[:h, i] = 1.0 / np.sqrt(h * (h + 1))
-        V[h, i] = -h / np.sqrt(h * (h + 1))
-    safe_vals = np.where(vals <= 0, 1e-9, vals)
-    ilr_vals = np.log(safe_vals) @ V
-    cols = [f"ILR_coord_{i+1}" for i in range(d - 1)]
-    return pd.DataFrame(ilr_vals, index=df.index, columns=cols)
 
 
 # ─── Dispatch ─────────────────────────────────────────────────────────────────

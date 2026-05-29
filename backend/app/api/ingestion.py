@@ -257,18 +257,22 @@ async def get_dataset_columns(
         df = _load_dataframe(record)
         meta = _load_metadata(record)
         columns_info = []
-        _meta_num = {"Age", "BMI", "SSPG"}
+        
         for c in df.columns:
             is_num = pd.api.types.is_numeric_dtype(df[c])
             columns_info.append({
                 "name": str(c),
                 "type": "numeric" if is_num else "string",
-                "category": "abundance" if (is_num and c not in _meta_num) else "metadata"
+                "category": "abundance" if is_num else "metadata"
             })
+            
         if meta is not None:
             for c in meta.columns:
-                if not any(x["name"] == str(c) for x in columns_info):
-                    is_num = pd.api.types.is_numeric_dtype(meta[c])
+                is_num = pd.api.types.is_numeric_dtype(meta[c])
+                existing = next((x for x in columns_info if x["name"] == str(c)), None)
+                if existing:
+                    existing["category"] = "metadata"
+                else:
                     columns_info.append({
                         "name": str(c),
                         "type": "numeric" if is_num else "string",
