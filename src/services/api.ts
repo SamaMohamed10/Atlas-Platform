@@ -211,6 +211,30 @@ export type DashboardExperimentsResponse = {
   experiments: DashboardExperimentItem[];
 };
 
+export type PublicExperimentItem = {
+  experiment_id: number;
+  pipeline_id: number;
+  pipeline_name: string;
+  experiment_name: string;
+  owner_name: string;
+  is_public: boolean;
+  status: 'completed' | 'failed' | 'running' | string;
+  model_type: string | null;
+  model_category: string;
+  preprocessing_steps: (string | Record<string, unknown>)[];
+  metrics: ExperimentMetrics;
+  created_at: string;
+  duration_seconds: number | null;
+};
+
+export type PublicExperimentsResponse = {
+  experiments: PublicExperimentItem[];
+  page: number;
+  page_size: number;
+  total: number;
+  has_more: boolean;
+};
+
 export type RunExperimentRequest = {
   experiment_name: string;
   data_id: number;
@@ -300,6 +324,17 @@ export async function fetchDashboardExperiments(): Promise<DashboardExperimentIt
   });
   const data = await handleResponse<DashboardExperimentsResponse>(res);
   return data.experiments;
+}
+
+export async function fetchPublicExperiments(page = 1, pageSize = 6): Promise<PublicExperimentsResponse> {
+  const params = new URLSearchParams({
+    page: String(page),
+    page_size: String(pageSize),
+  });
+  const res = await fetch(`${BASE}/mlflow/public-experiments?${params.toString()}`, {
+    headers: authHeaders(),
+  });
+  return handleResponse<PublicExperimentsResponse>(res);
 }
 
 export type RunFromPipelineRequest = {

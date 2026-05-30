@@ -31,7 +31,7 @@ export function Settings() {
               checked={darkMode}
               onChange={(checked) => setState({ theme: checked ? 'dark' : 'light' })}
               label="Dark Mode"
-              description={darkMode ? 'Deep-space dark theme optimised for long analysis sessions' : 'High-contrast light theme for bright environments'}
+              description={darkMode ? 'Deep-space dark theme' : 'High-contrast light theme'}
               color="cyan"
             />
           </div>
