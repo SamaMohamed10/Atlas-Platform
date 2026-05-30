@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Sidebar } from './components/layout/Sidebar';
 import { LayoutProvider, useLayout } from './components/layout/LayoutContext';
@@ -9,7 +10,7 @@ import { Experiments } from './pages/Experiments';
 import { Settings } from './pages/Settings';
 import { SignIn } from './pages/SignIn';
 import { SignUp } from './pages/SignUp';
-import { useAuthStore } from './store/authStore';
+import { getAccessTokenExpiryMs, refreshAuthSession, useAuthStore } from './store/authStore';
 import { cn } from './utils/cn';
 
 function AppShellBody() {
@@ -67,9 +68,34 @@ function PublicOnlyRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function SessionRefreshManager() {
+  const { currentUser, accessToken } = useAuthStore();
+
+  useEffect(() => {
+    if (!currentUser || !accessToken) return;
+
+    const expiryMs = getAccessTokenExpiryMs(accessToken);
+    if (!expiryMs) return;
+
+    const refreshLeadMs = 5 * 60 * 1000;
+    const delayMs = Math.max(expiryMs - Date.now() - refreshLeadMs, 30_000);
+
+    const timerId = window.setTimeout(() => {
+      void refreshAuthSession();
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [currentUser, accessToken]);
+
+  return null;
+}
+
 export default function App() {
   return (
     <BrowserRouter>
+      <SessionRefreshManager />
       <Routes>
         <Route path="/signin" element={<PublicOnlyRoute><SignIn /></PublicOnlyRoute>} />
         <Route path="/signup" element={<PublicOnlyRoute><SignUp /></PublicOnlyRoute>} />

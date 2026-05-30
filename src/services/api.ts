@@ -5,6 +5,8 @@
  * All pages import from here — no raw fetch calls in components.
  */
 
+import { signOutUser } from '../store/authStore';
+
 const BASE = (import.meta.env.VITE_API_URL ?? 'http://localhost:8000').replace(/\/+$/, '');
 
 function getToken(): string | null {
@@ -22,8 +24,16 @@ function authHeaders(extra: HeadersInit = {}): HeadersInit {
     : { ...extra };
 }
 
+function expireAuthSession() {
+  signOutUser();
+}
+
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
+    if (res.status === 401) {
+      expireAuthSession();
+    }
+
     let msg = `HTTP ${res.status}`;
     try {
       const body = (await res.json()) as { detail?: string };
@@ -36,6 +46,10 @@ async function handleResponse<T>(res: Response): Promise<T> {
 
 async function handleNoContent(res: Response): Promise<void> {
   if (!res.ok) {
+    if (res.status === 401) {
+      expireAuthSession();
+    }
+
     let msg = `HTTP ${res.status}`;
     try {
       const body = (await res.json()) as { detail?: string };

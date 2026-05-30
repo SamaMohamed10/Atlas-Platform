@@ -68,6 +68,33 @@ function writeStoredToken(token: string | null) {
   window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
 }
 
+function decodeBase64Url(value: string): string {
+  const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
+  const padding = normalized.length % 4;
+  const padded = padding === 0 ? normalized : normalized.padEnd(normalized.length + (4 - padding), '=');
+
+  if (typeof window === 'undefined') {
+    return padded;
+  }
+
+  return window.atob(padded);
+}
+
+export function getAccessTokenExpiryMs(token: string | null): number | null {
+  if (!token) return null;
+
+  try {
+    const payloadPart = token.split('.')[1];
+    if (!payloadPart) return null;
+
+    const payload = JSON.parse(decodeBase64Url(payloadPart)) as { exp?: number };
+    if (typeof payload.exp !== 'number') return null;
+    return payload.exp * 1000;
+  } catch {
+    return null;
+  }
+}
+
 function buildInitialState(): AuthState {
   return {
     currentUser: readStoredUser(),
@@ -104,6 +131,29 @@ async function requestAuth<T>(path: string, body: Record<string, unknown>) {
       // Ignore JSON parsing errors and fall back to a generic message.
     }
     return { ok: false as const, error: message };
+  }
+
+  const data = (await response.json()) as T;
+  return { ok: true as const, data };
+}
+
+async function requestAuthenticated<T>(path: string, token: string) {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+
+  if (!response.ok) {
+    let message = 'Unexpected error. Please try again.';
+    try {
+      const payload = (await response.json()) as { detail?: string };
+      if (payload?.detail) message = payload.detail;
+    } catch {
+      // Ignore JSON parsing errors and fall back to a generic message.
+    }
+    return { ok: false as const, error: message, status: response.status };
   }
 
   const data = (await response.json()) as T;
@@ -166,6 +216,30 @@ export async function signInUser(input: { email: string; password: string }) {
     if (!result.ok) return result;
     const user = storeAuthSession(result.data);
     return { ok: true as const, user };
+  } catch {
+    return { ok: false as const, error: 'Unable to reach the server.' };
+  }
+}
+
+export async function refreshAuthSession() {
+  const token = readStoredToken();
+  if (!token) {
+    return { ok: false as const, error: 'No active session.' };
+  }
+
+  try {
+    const result = await requestAuthenticated<AuthResponse>('/auth/refresh', token);
+
+    if (!result.ok) {
+      if (result.status === 401) {
+        signOutUser();
+        return { ok: false as const, error: 'Session expired. Please sign in again.' };
+      }
+      return { ok: false as const, error: result.error };
+    }
+
+    storeAuthSession(result.data);
+    return { ok: true as const };
   } catch {
     return { ok: false as const, error: 'Unable to reach the server.' };
   }

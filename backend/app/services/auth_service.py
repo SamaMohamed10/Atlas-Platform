@@ -60,3 +60,11 @@ async def login_scientist(session: AsyncSession, request: LoginRequest) -> AuthR
         access_token=token,
         scientist=ScientistResponse.model_validate(scientist),
     )
+
+
+async def refresh_scientist_session(scientist: Scientist) -> AuthResponse:
+    token = create_access_token(str(scientist.id))
+    return AuthResponse(
+        access_token=token,
+        scientist=ScientistResponse.model_validate(scientist),
+    )
