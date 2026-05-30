@@ -11,8 +11,8 @@ import {
 } from 'lucide-react';
 import { cn } from '../utils/cn';
 import { getState, loadExperiments, useAppStore } from '../store/appStore';
-import { fetchExperiment } from '../services/api';
-import type { ExperimentItem, ExperimentMetrics } from '../services/api';
+import { fetchDatasets, fetchExperiment, fetchPipeline } from '../services/api';
+import type { DatasetItem, ExperimentItem, ExperimentMetrics, PipelineDetailResponse } from '../services/api';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -63,6 +63,30 @@ function fmtDuration(secs: number | null) {
   if (secs == null) return '—';
   if (secs < 60) return `${secs.toFixed(1)}s`;
   return `${Math.floor(secs / 60)}m ${Math.round(secs % 60)}s`;
+}
+
+function formatKeyLabel(key: string) {
+  return key.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function formatValue(value: unknown): string {
+  if (value == null || value === '') return '—';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'number') {
+    if (Number.isInteger(value)) return value.toLocaleString();
+    return value.toFixed(4);
+  }
+  if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+function pickValue(source: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    const value = source[key];
+    if (value != null && value !== '') return value;
+  }
+  return null;
 }
 
 type MetricRow = {
@@ -440,6 +464,12 @@ export function Evaluation() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const [pipelineDetail, setPipelineDetail] = useState<PipelineDetailResponse | null>(null);
+  const [pipelineLoading, setPipelineLoading] = useState(false);
+  const [pipelineError, setPipelineError] = useState<string | null>(null);
+  const [datasetDetail, setDatasetDetail] = useState<DatasetItem | null>(null);
+  const [datasetLoading, setDatasetLoading] = useState(false);
+  const [datasetError, setDatasetError] = useState<string | null>(null);
 
   // Load experiments list on mount if not already loaded
   useEffect(() => {
@@ -477,6 +507,60 @@ export function Evaluation() {
       });
   }, [selectedId]);
 
+  const datasetId = useMemo(() => {
+    if (!detailExp) return null;
+    const extra = (detailExp.metrics.extra ?? {}) as Record<string, unknown>;
+    const raw = extra['data_id'] ?? extra['dataset_id'];
+    if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+    if (typeof raw === 'string' && raw.trim() !== '' && !Number.isNaN(Number(raw))) return Number(raw);
+    return null;
+  }, [detailExp]);
+
+  useEffect(() => {
+    if (!detailExp?.pipeline_id) return;
+    let active = true;
+    setPipelineLoading(true);
+    setPipelineError(null);
+    fetchPipeline(detailExp.pipeline_id)
+      .then(res => {
+        if (!active) return;
+        setPipelineDetail(res);
+        setPipelineLoading(false);
+      })
+      .catch(err => {
+        if (!active) return;
+        setPipelineError(err instanceof Error ? err.message : 'Failed to load pipeline details.');
+        setPipelineLoading(false);
+      });
+    return () => { active = false; };
+  }, [detailExp?.pipeline_id]);
+
+  useEffect(() => {
+    if (!datasetId) {
+      setDatasetDetail(null);
+      setDatasetError(null);
+      setDatasetLoading(false);
+      return;
+    }
+    let active = true;
+    setDatasetLoading(true);
+    setDatasetError(null);
+    fetchDatasets()
+      .then(items => {
+        if (!active) return;
+        const match = items.find(item => item.data_id === datasetId) ?? null;
+        setDatasetDetail(match);
+        if (!match) setDatasetError('Dataset not found for this experiment.');
+        setDatasetLoading(false);
+      })
+      .catch(err => {
+        if (!active) return;
+        setDatasetError(err instanceof Error ? err.message : 'Failed to load dataset details.');
+        setDatasetLoading(false);
+      });
+    return () => { active = false; };
+  }, [datasetId]);
+
   const metricRows = useMemo(
     () => detailExp ? buildMetricRows(detailExp.metrics, detailExp.model_category) : [],
     [detailExp]
@@ -493,10 +577,44 @@ export function Evaluation() {
     return { label: 'Needs improvement', color: 'text-rose-400', bg: 'bg-rose-500/10', border: 'border-rose-500/30' };
   }, [metricRows]);
 
+  const experimentDetails = useMemo(() => {
+    if (!detailExp) return [];
+    return [
+      { label: 'Experiment Name', value: detailExp.experiment_name },
+      { label: 'Experiment ID', value: `#${detailExp.experiment_id}` },
+      { label: 'Status', value: detailExp.status },
+      { label: 'Created At', value: fmtDate(detailExp.created_at) },
+      { label: 'Duration', value: fmtDuration(detailExp.duration_seconds) },
+      { label: 'Model Category', value: detailExp.model_category },
+      { label: 'Public', value: detailExp.is_public },
+    ];
+  }, [detailExp]);
+
+  const datasetDetails = useMemo(() => {
+    if (!datasetDetail) return [];
+    return [
+      { label: 'Dataset ID', value: datasetDetail.data_id },
+      { label: 'Dataset Name', value: datasetDetail.file_name },
+      { label: 'Dataset Type', value: datasetDetail.abundance_type },
+      { label: 'Rows', value: datasetDetail.row_count },
+      { label: 'Columns', value: datasetDetail.column_count },
+      { label: 'Time Series', value: datasetDetail.is_time_series },
+      { label: 'Sample ID Header', value: datasetDetail.sample_id_header },
+      { label: 'Patient ID Header', value: datasetDetail.patient_id_header },
+      { label: 'Public', value: datasetDetail.is_public },
+      { label: 'Abundance Join Column', value: datasetDetail.abundance_join_col },
+      { label: 'Metadata Join Column', value: datasetDetail.metadata_join_col },
+      { label: 'Abundance Prefix Add', value: datasetDetail.abundance_prefix_add },
+      { label: 'Abundance Prefix Remove', value: datasetDetail.abundance_prefix_del },
+      { label: 'Abundance Suffix Add', value: datasetDetail.abundance_suffix_add },
+      { label: 'Abundance Suffix Remove', value: datasetDetail.abundance_suffix_del },
+    ];
+  }, [datasetDetail]);
+
   return (
     <PageLayout
-      title="Evaluation"
-      subtitle="Review and export results for any experiment run"
+      title="Experiment Details"
+      subtitle="Complete experiment, dataset, pipeline, and metrics details"
       actions={
         <div className="flex items-center gap-2">
           <Button
@@ -504,7 +622,7 @@ export function Evaluation() {
             icon={<ArrowUpRight size={13} />}
             onClick={() => navigate('/experiments')}
           >
-            All Experiments
+            Back to Experiments
           </Button>
           <Button
             variant="primary" size="sm"
@@ -570,21 +688,151 @@ export function Evaluation() {
 
         {detailExp && (
           <>
-            {/* Experiment summary */}
             <Card className="p-5">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 divide-x-0 md:divide-x divide-slate-800/60">
-                {[
-                  { label: 'Model Type',   value: detailExp.model_type,     color: 'text-slate-100' },
-                  { label: 'Category',     value: detailExp.model_category, color: 'text-cyan-400' },
-                  { label: 'Status',       value: detailExp.status,         color: detailExp.status === 'completed' ? 'text-emerald-400' : detailExp.status === 'failed' ? 'text-rose-400' : 'text-amber-400' },
-                  { label: 'Duration',     value: fmtDuration(detailExp.duration_seconds), color: 'text-slate-200' },
-                ].map(item => (
-                  <div key={item.label} className="px-4 first:pl-0">
-                    <p className="text-xs text-slate-500 mb-1">{item.label}</p>
-                    <p className={cn('text-sm font-semibold capitalize', item.color)}>{item.value || '—'}</p>
+              <div className="flex items-center justify-between mb-4">
+                <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Experiment Details</p>
+                <Badge variant="muted">#{detailExp.experiment_id}</Badge>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {experimentDetails.map(item => (
+                  <div key={item.label} className="flex items-center justify-between rounded-xl border border-slate-800/70 bg-slate-900/40 px-3 py-2">
+                    <p className="text-xs text-slate-500">{item.label}</p>
+                    <p className="text-xs font-semibold text-slate-200 text-right">{formatValue(item.value)}</p>
                   </div>
                 ))}
               </div>
+            </Card>
+
+            <Card className="p-5">
+              <div className="flex items-center justify-between mb-4">
+                <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Dataset Details</p>
+                <Badge variant="muted">{datasetDetail ? 'Linked' : datasetLoading ? 'Loading' : 'Unavailable'}</Badge>
+              </div>
+              {datasetLoading && (
+                <div className="text-xs text-slate-500">Loading dataset details…</div>
+              )}
+              {datasetError && !datasetLoading && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                  {datasetError}
+                </div>
+              )}
+              {!datasetLoading && datasetDetail ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {datasetDetails.map(item => (
+                    <div key={item.label} className="flex items-center justify-between rounded-xl border border-slate-800/70 bg-slate-900/40 px-3 py-2">
+                      <p className="text-xs text-slate-500">{item.label}</p>
+                      <p className="text-xs font-semibold text-slate-200 text-right">{formatValue(item.value)}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                !datasetLoading && (
+                  <div className="rounded-xl border border-slate-800/70 bg-slate-900/40 px-3 py-2 text-xs text-slate-500">
+                    Dataset metadata is not linked to this experiment yet.
+                  </div>
+                )
+              )}
+            </Card>
+
+            <Card className="p-5">
+              <div className="flex items-center justify-between mb-4">
+                <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Pipeline Details</p>
+                <Badge variant="muted">#{detailExp.pipeline_id}</Badge>
+              </div>
+              {pipelineLoading && (
+                <div className="text-xs text-slate-500">Loading pipeline details…</div>
+              )}
+              {pipelineError && !pipelineLoading && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                  {pipelineError}
+                </div>
+              )}
+              {!pipelineLoading && pipelineDetail && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="flex items-center justify-between rounded-xl border border-slate-800/70 bg-slate-900/40 px-3 py-2">
+                      <p className="text-xs text-slate-500">Pipeline Name</p>
+                      <p className="text-xs font-semibold text-slate-200 text-right">{formatValue(pipelineDetail.pipeline.name)}</p>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl border border-slate-800/70 bg-slate-900/40 px-3 py-2">
+                      <p className="text-xs text-slate-500">Model Type</p>
+                      <p className="text-xs font-semibold text-slate-200 text-right">{formatValue(pipelineDetail.pipeline.model_type)}</p>
+                    </div>
+                  </div>
+                  {pipelineDetail.pipeline.operations_queue && pipelineDetail.pipeline.operations_queue.length > 0 && (
+                    <div>
+                      <p className="text-[11px] text-slate-500 mb-2">Operations Queue</p>
+                      <div className="flex flex-wrap gap-2">
+                        {pipelineDetail.pipeline.operations_queue.map((op, idx) => (
+                          <Badge key={`${op}-${idx}`} variant="muted" className="text-[10px]">
+                            {op.replace(/_/g, ' ')}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {pipelineDetail.pipeline.hyperparameters && Object.keys(pipelineDetail.pipeline.hyperparameters).length > 0 && (
+                    <div>
+                      <p className="text-[11px] text-slate-500 mb-2">Hyperparameters</p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {Object.entries(pipelineDetail.pipeline.hyperparameters).map(([key, value]) => (
+                          <div key={key} className="flex items-center justify-between text-[11px] rounded-lg border border-slate-800/70 bg-slate-900/40 px-3 py-2">
+                            <span className="text-slate-500">{formatKeyLabel(key)}</span>
+                            <span className="text-slate-200">{formatValue(value)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {!pipelineLoading && !pipelineDetail && !pipelineError && (
+                <div className="rounded-xl border border-slate-800/70 bg-slate-900/40 px-3 py-2 text-xs text-slate-500">
+                  Pipeline metadata is not available yet.
+                </div>
+              )}
+            </Card>
+
+            <Card className="p-5">
+              <div className="flex items-center justify-between mb-4">
+                <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Preprocessing Pipeline</p>
+                <Badge variant="muted">{detailExp.preprocessing_steps.length} steps</Badge>
+              </div>
+              {detailExp.preprocessing_steps.length === 0 ? (
+                <div className="rounded-xl border border-slate-800/70 bg-slate-900/40 px-3 py-2 text-xs text-slate-500">
+                  No preprocessing steps were applied.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {detailExp.preprocessing_steps.map((step, idx) => {
+                    const stepObj = typeof step === 'string' ? null : step;
+                    const params = stepObj?.params ?? {};
+                    const paramEntries = Object.entries(params);
+                    return (
+                      <div key={stepObj?.id ?? `${idx}`} className="rounded-xl border border-slate-800/70 bg-slate-900/40 p-3">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs font-semibold text-slate-200">{getStepLabel(step)}</p>
+                          {stepObj?.enabled === false && (
+                            <Badge variant="muted" className="text-[10px]">Disabled</Badge>
+                          )}
+                        </div>
+                        {paramEntries.length > 0 ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
+                            {paramEntries.map(([key, value]) => (
+                              <div key={key} className="flex items-center justify-between text-[11px]">
+                                <span className="text-slate-500">{formatKeyLabel(key)}</span>
+                                <span className="text-slate-200">{formatValue(value)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-600 mt-2">No parameters</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </Card>
 
             {/* Overall grade */}

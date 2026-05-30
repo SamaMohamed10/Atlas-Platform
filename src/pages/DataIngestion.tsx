@@ -8,7 +8,7 @@ import { Button } from '../components/ui/Button';
 import { StepIndicator } from '../components/ui/StepIndicator';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
 import {
-  FileText, Table, ChevronRight,
+  FileText, Table, ChevronRight, ChevronDown,
   CheckCircle, AlertCircle, Trash2,
   ArrowRight, Layers, Clock, Trash, MinusCircle,
 } from 'lucide-react';
@@ -235,16 +235,53 @@ export function DataIngestion() {
   const [sampleIdExamples, setSampleIdExamples] = useState<string[]>([]);
   const [metadataIdExamples, setMetadataIdExamples] = useState<Array<{ value: string; rowNum: number }>>([]);
 
+
   const getTransformedKey = (key: string) => {
     let k = key;
-    if (abundancePrefixDel && k.startsWith(abundancePrefixDel)) {
-      k = k.substring(abundancePrefixDel.length);
+    if (abundancePrefixDel) {
+      const hasRegex = /[\^$.|?*+()\\/]|\\d|\\w|\\s/.test(abundancePrefixDel);
+      if (hasRegex) {
+        try {
+          const rx = new RegExp('^' + abundancePrefixDel);
+          let prev = '';
+          while (k !== prev) {
+            prev = k;
+            k = k.replace(rx, '');
+          }
+        } catch {
+          while (k.startsWith(abundancePrefixDel)) {
+            k = k.substring(abundancePrefixDel.length);
+          }
+        }
+      } else {
+        while (k.startsWith(abundancePrefixDel)) {
+          k = k.substring(abundancePrefixDel.length);
+        }
+      }
     }
     if (abundancePrefixAdd) {
       k = abundancePrefixAdd + k;
     }
-    if (abundanceSuffixDel && k.endsWith(abundanceSuffixDel)) {
-      k = k.substring(0, k.length - abundanceSuffixDel.length);
+    if (abundanceSuffixDel) {
+      const hasRegex = /[\^$.|?*+()\\/]|\\d|\\w|\\s/.test(abundanceSuffixDel);
+      if (hasRegex) {
+        try {
+          const rx = new RegExp(abundanceSuffixDel + '$');
+          let prev = '';
+          while (k !== prev) {
+            prev = k;
+            k = k.replace(rx, '');
+          }
+        } catch {
+          while (k.endsWith(abundanceSuffixDel)) {
+            k = k.substring(0, k.length - abundanceSuffixDel.length);
+          }
+        }
+      } else {
+        while (k.endsWith(abundanceSuffixDel)) {
+          k = k.substring(0, k.length - abundanceSuffixDel.length);
+        }
+      }
     }
     if (abundanceSuffixAdd) {
       k = k + abundanceSuffixAdd;
@@ -268,20 +305,20 @@ export function DataIngestion() {
         
         if (isTransposed) {
           const headers = parseCsvLine(lines[0], delim);
-          setSampleIdExamples(headers.slice(1, 2));
+          setSampleIdExamples(headers.slice(1, 11));
         } else {
           const headers = parseCsvLine(lines[0], delim);
           let joinColIdx = headers.findIndex(h => normalizeHeader(h) === normalizeHeader(abundanceJoinCol));
           if (joinColIdx === -1) joinColIdx = 0;
           
           const examples: string[] = [];
-          for (let i = 1; i < Math.min(lines.length, 10); i++) {
+          for (let i = 1; i < Math.min(lines.length, 15); i++) {
             const parts = parseCsvLine(lines[i], delim);
             if (parts[joinColIdx]) {
               examples.push(parts[joinColIdx]);
             }
           }
-          setSampleIdExamples(examples.slice(0, 1));
+          setSampleIdExamples(examples.slice(0, 10));
         }
       } catch (e) {
         console.error('Error loading sample ID examples:', e);
@@ -306,17 +343,21 @@ export function DataIngestion() {
         
         if (isMetadataTransposed) {
           const headers = parseCsvLine(lines[0], delim);
-          setMetadataIdExamples(headers.slice(1, 2).map((val, idx) => ({ value: val, rowNum: idx + 1 })));
+          setMetadataIdExamples(sampleIdExamples.map(item => {
+            const targetKey = getTransformedKey(item);
+            const idx = headers.findIndex(h => normalizeHeader(h) === normalizeHeader(targetKey));
+            return { value: idx !== -1 ? headers[idx] : '', rowNum: idx !== -1 ? idx + 1 : -1 };
+          }));
         } else {
           const headers = parseCsvLine(lines[0], delim);
           let joinColIdx = headers.findIndex(h => normalizeHeader(h) === normalizeHeader(metadataJoinCol));
           if (joinColIdx === -1) joinColIdx = 0;
           
-          const firstAbundanceSample = sampleIdExamples[0] || '';
-          const targetKey = getTransformedKey(firstAbundanceSample);
-          
-          const match = findBestMatchingRow(targetKey, lines, joinColIdx, delim);
-          setMetadataIdExamples([match]);
+          const matches = sampleIdExamples.map(item => {
+            const targetKey = getTransformedKey(item);
+            return findBestMatchingRow(targetKey, lines, joinColIdx, delim);
+          });
+          setMetadataIdExamples(matches);
         }
       } catch (e) {
         console.error('Error loading metadata examples:', e);
@@ -356,6 +397,7 @@ export function DataIngestion() {
   const [confirmLabel, setConfirmLabel] = useState('Confirm');
 
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [showAdvancedTransformations, setShowAdvancedTransformations] = useState(false);
 
   const showConfirm = (title: string, desc: string, action: () => void | Promise<void>, danger = false, label = 'Confirm') => {
     setConfirmTitle(title);
@@ -472,11 +514,90 @@ export function DataIngestion() {
     }
   }, [metadataFile?.file, isMetadataTransposed, loadMetadataColumns]);
 
+  const autoDetectMapping = useCallback(() => {
+    if (!sampleIdExamples.length || !metadataIdExamples.length) return;
+
+    if (!abundancePrefixDel && !abundancePrefixAdd && !abundanceSuffixDel && !abundanceSuffixAdd) {
+      // Find the first example that has a mismatch and can be aligned
+      let pair: { abund: string; meta: string } | null = null;
+      for (let i = 0; i < sampleIdExamples.length; i++) {
+        const abund = sampleIdExamples[i];
+        const meta = metadataIdExamples[i]?.value;
+        if (abund && meta && abund !== meta && (abund.includes(meta) || meta.includes(abund))) {
+          pair = { abund, meta };
+          break;
+        }
+      }
+
+      // Fallback to the first pair if no mismatch was found (or if they are identical)
+      if (!pair && sampleIdExamples[0] && metadataIdExamples[0]?.value) {
+        pair = { abund: sampleIdExamples[0], meta: metadataIdExamples[0].value };
+      }
+
+      if (pair) {
+        const { abund, meta } = pair;
+        let detectedPrefixDel = '';
+        let detectedSuffixDel = '';
+        let detectedPrefixAdd = '';
+        let detectedSuffixAdd = '';
+
+        if (abund.length > meta.length) {
+          if (abund.startsWith(meta)) {
+            const diff = abund.substring(meta.length);
+            if (diff.startsWith('-')) {
+              detectedSuffixDel = '-\\w+';
+            } else if (diff.startsWith('_')) {
+              detectedSuffixDel = '_\\w+';
+            } else {
+              detectedSuffixDel = diff;
+            }
+          } else if (abund.endsWith(meta)) {
+            detectedPrefixDel = abund.substring(0, abund.length - meta.length);
+          }
+        } else if (meta.length > abund.length) {
+          if (meta.startsWith(abund)) {
+            detectedSuffixAdd = meta.substring(abund.length);
+          } else if (meta.endsWith(abund)) {
+            detectedPrefixAdd = meta.substring(0, meta.length - abund.length);
+          }
+        }
+
+        if (detectedPrefixDel) setAbundancePrefixDel(detectedPrefixDel);
+        if (detectedPrefixAdd) setAbundancePrefixAdd(detectedPrefixAdd);
+        if (detectedSuffixDel) setAbundanceSuffixDel(detectedSuffixDel);
+        if (detectedSuffixAdd) setAbundanceSuffixAdd(detectedSuffixAdd);
+      }
+    }
+  }, [
+    sampleIdExamples,
+    metadataIdExamples,
+    abundancePrefixDel,
+    abundancePrefixAdd,
+    abundanceSuffixDel,
+    abundanceSuffixAdd
+  ]);
+
+  useEffect(() => {
+    if (currentStep === 1) {
+      autoDetectMapping();
+    }
+  }, [currentStep, autoDetectMapping]);
+
   const addFile = (f: FileItem) => {
     setSavedToDatabase(false);
     setUploadError(null);
     setIngestionResult(null);
     setFiles(prev => [...prev.filter(p => p.type !== f.type), f]);
+    setAbundancePrefixDel('');
+    setAbundancePrefixAdd('');
+    setAbundanceSuffixDel('');
+    setAbundanceSuffixAdd('');
+    if (f.type === 'abundance') {
+      setIsTransposed(false);
+    }
+    if (f.type === 'metadata') {
+      setIsMetadataTransposed(false);
+    }
     if (f.type === 'metadata' && !f.file) {
       setMetadataColumns([]);
       setMetadataJoinCol('');
@@ -491,7 +612,12 @@ export function DataIngestion() {
       setUploadError(null);
       setIngestionResult(null);
       setFiles(prev => prev.filter(f => f.type !== type));
+      setAbundancePrefixDel('');
+      setAbundancePrefixAdd('');
+      setAbundanceSuffixDel('');
+      setAbundanceSuffixAdd('');
       if (type === 'metadata') {
+        setIsMetadataTransposed(false);
         setMetadataColumns([]);
         setMetadataJoinCol('');
         setSampleIdColumn('');
@@ -499,6 +625,7 @@ export function DataIngestion() {
         setColumnParseError(null);
       }
       if (type === 'abundance') {
+        setIsTransposed(false);
         setAbundanceColumns([]);
         setAbundanceJoinCol('');
       }
@@ -533,6 +660,7 @@ export function DataIngestion() {
       if (abundanceSuffixDel) form.append('abundance_suffix_del', abundanceSuffixDel);
       form.append('is_transposed', String(isTransposed));
       form.append('is_metadata_transposed', String(isMetadataTransposed));
+
 
       const result = await uploadDataset(form);
       setIngestionResult(result);
@@ -940,11 +1068,21 @@ export function DataIngestion() {
 
                     {/* Prefix and Suffix Transformations */}
                     <div className="pt-2 border-t border-slate-800/60 space-y-4">
-                      <p className="text-xs font-semibold text-slate-300">Prefix/Suffix Transformations (Optional)</p>
-                      <p className="text-[11px] text-slate-600">
-                        Specify patterns to add or remove from abundance sample keys to align them with metadata identifiers.
-                      </p>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvancedTransformations(!showAdvancedTransformations)}
+                        className="flex items-center gap-2 text-xs font-semibold text-cyan-400 hover:text-cyan-300 transition-colors focus:outline-none"
+                      >
+                        {showAdvancedTransformations ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        <span>Advanced Key Transformations (Optional)</span>
+                      </button>
+
+                      {showAdvancedTransformations && (
+                        <div className="space-y-4 pt-1">
+                          <p className="text-[11px] text-slate-600">
+                            Specify patterns to add or remove from abundance sample keys to align them with metadata identifiers.
+                          </p>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div className="space-y-2">
                           <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Prefix to Remove</label>
                           <input
@@ -982,6 +1120,8 @@ export function DataIngestion() {
                           />
                         </div>
                       </div>
+                    </div>
+                  )}
 
                       {/* Live Alignment Preview */}
                       {sampleIdExamples.length > 0 && (
@@ -995,8 +1135,8 @@ export function DataIngestion() {
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                             <div className="space-y-1.5 border-b md:border-b-0 md:border-r border-slate-800/80 pb-3 md:pb-0 md:pr-4">
                               <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-1">Abundance ID &rarr; Transformed</p>
-                              {sampleIdExamples.map((ex, i) => (
-                                <div key={i} className="flex flex-col py-1 border-b border-slate-900/40 last:border-0">
+                              {sampleIdExamples.slice(0, 1).map((ex, i) => (
+                                <div key={i} className="flex flex-col py-1">
                                   <span className="text-slate-500 font-mono text-[11px] truncate" title={ex}>{ex}</span>
                                   <span className="text-cyan-400 font-mono font-semibold text-[11px] truncate" title={getTransformedKey(ex)}>{getTransformedKey(ex)}</span>
                                 </div>
@@ -1006,8 +1146,8 @@ export function DataIngestion() {
                               <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-1">{metadataFile ? 'Metadata ID (Target)' : 'Explanation'}</p>
                               {metadataFile ? (
                                 <div className="space-y-1.5">
-                                  {metadataIdExamples.map((ex, i) => (
-                                    <div key={i} className="flex flex-col py-1 border-b border-slate-900/40 last:border-0 h-[36px] justify-center">
+                                  {metadataIdExamples.slice(0, 1).map((ex, i) => (
+                                    <div key={i} className="flex flex-col py-1 h-[36px] justify-center">
                                       <span className="text-slate-300 font-mono text-[11px] truncate" title={ex.value}>{ex.value}</span>
                                       <span className="text-[9px] text-slate-600">Row {ex.rowNum}</span>
                                     </div>
@@ -1020,6 +1160,33 @@ export function DataIngestion() {
                               )}
                             </div>
                           </div>
+
+                          {/* Match status helper banner */}
+                          {(() => {
+                            const transformed = sampleIdExamples[0] ? getTransformedKey(sampleIdExamples[0]) : '';
+                            const targetVal = metadataIdExamples[0]?.value || '';
+                            const isMatch = transformed && targetVal && transformed === targetVal;
+                            return metadataFile ? (
+                              <div className={cn(
+                                "mt-3 flex items-center gap-2 text-[11px] border rounded-xl p-2.5",
+                                isMatch
+                                  ? "bg-emerald-500/5 border-emerald-500/20 text-emerald-400"
+                                  : "bg-rose-500/5 border-rose-500/20 text-rose-400"
+                              )}>
+                                {isMatch ? (
+                                  <CheckCircle size={14} className="text-emerald-400 shrink-0" />
+                                ) : (
+                                  <AlertCircle size={14} className="text-rose-400 shrink-0" />
+                                )}
+                                <span>
+                                  {isMatch
+                                    ? "Sample ID matches Metadata ID correctly!"
+                                    : "Keys do not match. Please try to adjust Advanced Key Transformations."
+                                  }
+                                </span>
+                              </div>
+                            ) : null;
+                          })()}
                         </div>
                       )}
                     </div>
@@ -1323,6 +1490,7 @@ export function DataIngestion() {
         isMetadataTransposed={isMetadataTransposed}
         onChangeAbundanceTransposed={setIsTransposed}
         onChangeMetadataTransposed={setIsMetadataTransposed}
+        showCombinedTab={currentStep === 3}
       />
     </PageLayout>
   );

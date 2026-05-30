@@ -117,6 +117,7 @@ export interface IngestionPreviewTable {
 export interface IngestionPreviewResponse {
   abundance: IngestionPreviewTable;
   metadata: IngestionPreviewTable | null;
+  combined: IngestionPreviewTable | null;
 }
 
 export async function previewIngestion(form: FormData): Promise<IngestionPreviewResponse> {

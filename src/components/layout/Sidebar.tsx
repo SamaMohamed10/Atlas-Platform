@@ -1,40 +1,47 @@
+import type { ComponentType } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '../../utils/cn';
 import { signOutUser, useAuthStore } from '../../store/authStore';
 import { useLayout } from './LayoutContext';
 import {
-  LayoutDashboard,
+  Home,
   Upload,
-  Sliders,
-  BarChart3,
   FlaskConical,
-  Settings,
-  HelpCircle,
   ChevronRight,
   LogOut,
+  Bot,
 } from 'lucide-react';
 
-const navItems = [
+type NavItem = {
+  path: string;
+  label: string;
+  icon: ComponentType<{ size?: number; className?: string }>;
+  badge?: number | string;
+};
+
+type NavGroup = {
+  group: string;
+  items: NavItem[];
+};
+
+const navItems: NavGroup[] = [
   {
     group: 'WORKSPACE',
     items: [
-      { path: '/', label: 'Dashboard', icon: LayoutDashboard },
-      { path: '/ingest', label: 'Data Ingestion', icon: Upload },
-      { path: '/pipeline', label: 'Pipeline Builder', icon: Sliders },
-      { path: '/evaluation', label: 'Evaluation', icon: BarChart3 },
+      { path: '/home', label: 'Home', icon: Home },
+      { path: '/ingest', label: 'Datasets', icon: Upload },
     ],
   },
   {
     group: 'EXPERIMENTS',
     items: [
-      { path: '/experiments', label: 'MLflow Runs', icon: FlaskConical },
+      { path: '/experiments', label: 'Experiments', icon: FlaskConical },
     ],
   },
   {
-    group: 'SYSTEM',
+    group: 'ASSISTANT',
     items: [
-      { path: '/settings', label: 'Settings', icon: Settings },
-      { path: '/docs', label: 'Documentation', icon: HelpCircle },
+      { path: '/copilot', label: 'Atlas AI Assistant', icon: Bot },
     ],
   },
 ];
@@ -65,7 +72,7 @@ export function Sidebar() {
       )}
     >
       {/* Logo */}
-      <div className="flex items-center gap-3 px-6 h-16 border-b border-[#1e2d45] bg-[#080c14]/80 backdrop-blur-sm">
+      <div className="flex items-center gap-3 px-6 h-16 border-b border-border bg-bg-primary/80 backdrop-blur-sm">
         <button
           type="button"
           onClick={toggleSidebar}
@@ -128,7 +135,7 @@ export function Sidebar() {
                       )}
                     />
                     <span className="flex-1">{item.label}</span>
-                    {'badge' in item && item.badge && (
+                    {item.badge != null && (
                       <span className={cn(
                         'w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0',
                         isActive
@@ -138,7 +145,7 @@ export function Sidebar() {
                         {item.badge}
                       </span>
                     )}
-                    {!('badge' in item) && isActive && (
+                    {item.badge == null && isActive && (
                       <ChevronRight size={14} className="text-cyan-500/50" />
                     )}
                   </NavLink>
