@@ -48,6 +48,58 @@ router = APIRouter(prefix="/ingestion", tags=["ingestion"])
 _ALLOWED_ABUNDANCE_EXTS = {".csv", ".tsv", ".txt", ".xlsx"}
 _ALLOWED_METADATA_EXTS = {".csv", ".tsv", ".xlsx"}
 
+def _apply_prefix_del(keys, prefix):
+    if not prefix:
+        return keys
+    import re
+    has_regex = any(c in prefix for c in r"[\^$.|?*+()") or r"\d" in prefix or r"\w" in prefix or r"\s" in prefix
+    if has_regex:
+        try:
+            rx = re.compile(r"^" + prefix)
+            def _sub_all(k):
+                val = str(k)
+                prev = None
+                while val != prev:
+                    prev = val
+                    val = rx.sub("", val)
+                return val
+            return keys.apply(_sub_all)
+        except Exception:
+            pass
+            
+    def _sub_literal(k):
+        val = str(k)
+        while val.startswith(prefix):
+            val = val[len(prefix):]
+        return val
+    return keys.apply(_sub_literal)
+
+def _apply_suffix_del(keys, suffix):
+    if not suffix:
+        return keys
+    import re
+    has_regex = any(c in suffix for c in r"[\^$.|?*+()") or r"\d" in suffix or r"\w" in suffix or r"\s" in suffix
+    if has_regex:
+        try:
+            rx = re.compile(suffix + r"$")
+            def _sub_all(k):
+                val = str(k)
+                prev = None
+                while val != prev:
+                    prev = val
+                    val = rx.sub("", val)
+                return val
+            return keys.apply(_sub_all)
+        except Exception:
+            pass
+            
+    def _sub_literal(k):
+        val = str(k)
+        while val.endswith(suffix):
+            val = val[:-len(suffix)]
+        return val
+    return keys.apply(_sub_literal)
+
 
 # ── Upload ────────────────────────────────────────────────────────────────────
 
@@ -233,17 +285,6 @@ async def preview_dataset(
 
         # Apply prefix/suffix transformations to abundance keys if specified
         join_col = abundance_join_col or (abund_df.columns[0] if len(abund_df.columns) > 0 else "")
-        if join_col and join_col in abund_df.columns:
-            left_keys = abund_df[join_col].astype(str)
-            if abundance_prefix_del:
-                left_keys = left_keys.apply(lambda k: k[len(abundance_prefix_del):] if k.startswith(abundance_prefix_del) else k)
-            if abundance_prefix_add:
-                left_keys = left_keys.apply(lambda k: abundance_prefix_add + k)
-            if abundance_suffix_del:
-                left_keys = left_keys.apply(lambda k: k[:-len(abundance_suffix_del)] if k.endswith(abundance_suffix_del) else k)
-            if abundance_suffix_add:
-                left_keys = left_keys.apply(lambda k: k + abundance_suffix_add)
-            abund_df[join_col] = left_keys
 
         if join_col and join_col in abund_df.columns:
             abund_df = abund_df.drop_duplicates(subset=[join_col], keep="first")
@@ -283,24 +324,40 @@ async def preview_dataset(
                     abund_for_join = abund_df.copy()
                     meta_for_join = meta_df.copy()
 
+                    # Apply prefix/suffix transformations to temporary abundance keys for matching
+                    left_keys = abund_for_join[left_key].astype(str)
+                    if abundance_prefix_del:
+                        left_keys = _apply_prefix_del(left_keys, abundance_prefix_del)
+                    if abundance_prefix_add:
+                        left_keys = left_keys.apply(lambda k: abundance_prefix_add + k)
+                    if abundance_suffix_del:
+                        left_keys = _apply_suffix_del(left_keys, abundance_suffix_del)
+                    if abundance_suffix_add:
+                        left_keys = left_keys.apply(lambda k: k + abundance_suffix_add)
+                    abund_for_join["_join_key_temp"] = left_keys
+                    meta_for_join["_join_key_temp"] = meta_for_join[right_key].astype(str)
+
                     # Avoid duplicate columns by suffixing metadata-only cols
-                    meta_cols_to_add = [c for c in meta_for_join.columns if c != right_key]
+                    meta_cols_to_add = [c for c in meta_for_join.columns if c not in {right_key, "_join_key_temp"}]
                     # Rename conflicting columns in metadata to avoid collision
                     rename_map = {c: f"{c}_meta" for c in meta_cols_to_add if c in abund_for_join.columns}
                     meta_for_join = meta_for_join.rename(columns=rename_map)
 
                     # Drop duplicates on the metadata join key to avoid row duplication
-                    meta_for_join = meta_for_join.drop_duplicates(subset=[right_key])
+                    meta_for_join = meta_for_join.drop_duplicates(subset=["_join_key_temp"])
 
-                    # Rename join keys in both datasets to "Sample_ID"
+                    # Rename original left_key to "Sample_ID" so it is preserved
                     abund_for_join = abund_for_join.rename(columns={left_key: "Sample_ID"})
-                    meta_for_join = meta_for_join.rename(columns={right_key: "Sample_ID"})
 
                     combined = abund_for_join.merge(
                         meta_for_join,
-                        on="Sample_ID",
+                        on="_join_key_temp",
                         how="left",  # Keep all abundance rows
                     )
+
+                    if "_join_key_temp" in combined.columns:
+                        combined = combined.drop(columns=["_join_key_temp"])
+
                     # Column order: metadata first, then abundance
                     renamed_meta_cols = [rename_map.get(c, c) for c in meta_cols_to_add]
                     abund_cols = [c for c in combined.columns if c != "Sample_ID" and c not in renamed_meta_cols]
@@ -513,34 +570,7 @@ async def get_dataset_preview(
         abund_df = _load_dataframe(record)
         meta_df = _load_metadata(record)
         
-        # Apply saved prefix/suffix to show user the transformed keys in the preview
-        if (
-            record.abundance_prefix_add
-            or record.abundance_prefix_del
-            or record.abundance_suffix_add
-            or record.abundance_suffix_del
-        ):
-            join_col = record.abundance_join_col or abund_df.columns[0]
-            if join_col in abund_df.columns:
-                left_keys = abund_df[join_col].astype(str)
-                if record.abundance_prefix_del:
-                    prefix_del = record.abundance_prefix_del
-                    left_keys = left_keys.apply(
-                        lambda k: k[len(prefix_del):] if k.startswith(prefix_del) else k
-                    )
-                if record.abundance_prefix_add:
-                    prefix_add = record.abundance_prefix_add
-                    left_keys = left_keys.apply(lambda k: prefix_add + k)
-                if record.abundance_suffix_del:
-                    suffix_del = record.abundance_suffix_del
-                    left_keys = left_keys.apply(
-                        lambda k: k[:-len(suffix_del)] if k.endswith(suffix_del) else k
-                    )
-                if record.abundance_suffix_add:
-                    suffix_add = record.abundance_suffix_add
-                    left_keys = left_keys.apply(lambda k: k + suffix_add)
-                abund_df[join_col] = left_keys
-
+        # Apply saved prefix/suffix to show user the transformed keys in the preview (we no longer overwrite abund_df, keeping it intact)
         abund_shape = {"rows": len(abund_df), "cols": len(abund_df.columns)}
         abund_preview = _get_preview_local(abund_df)
         
@@ -561,22 +591,41 @@ async def get_dataset_preview(
                     abund_for_join = abund_df.copy()
                     meta_for_join = meta_df.copy()
 
-                    meta_cols_to_add = [c for c in meta_for_join.columns if c != right_key]
+                    # Apply prefix/suffix transformations to temporary abundance keys for matching
+                    left_keys = abund_for_join[left_key].astype(str)
+                    if record.abundance_prefix_del:
+                        left_keys = _apply_prefix_del(left_keys, record.abundance_prefix_del)
+                    if record.abundance_prefix_add:
+                        prefix_add = record.abundance_prefix_add
+                        left_keys = left_keys.apply(lambda k: prefix_add + k)
+                    if record.abundance_suffix_del:
+                        left_keys = _apply_suffix_del(left_keys, record.abundance_suffix_del)
+                    if record.abundance_suffix_add:
+                        suffix_add = record.abundance_suffix_add
+                        left_keys = left_keys.apply(lambda k: k + suffix_add)
+                    abund_for_join["_join_key_temp"] = left_keys
+                    meta_for_join["_join_key_temp"] = meta_for_join[right_key].astype(str)
+
+                    # Avoid duplicate columns by suffixing metadata-only cols
+                    meta_cols_to_add = [c for c in meta_for_join.columns if c not in {right_key, "_join_key_temp"}]
                     rename_map = {c: f"{c}_meta" for c in meta_cols_to_add if c in abund_for_join.columns}
                     meta_for_join = meta_for_join.rename(columns=rename_map)
 
                     # Drop duplicates on the metadata join key to avoid row duplication
-                    meta_for_join = meta_for_join.drop_duplicates(subset=[right_key])
+                    meta_for_join = meta_for_join.drop_duplicates(subset=["_join_key_temp"])
 
-                    # Rename join keys in both datasets to "Sample_ID"
+                    # Rename original left_key to "Sample_ID" so it is preserved
                     abund_for_join = abund_for_join.rename(columns={left_key: "Sample_ID"})
-                    meta_for_join = meta_for_join.rename(columns={right_key: "Sample_ID"})
 
                     combined = abund_for_join.merge(
                         meta_for_join,
-                        on="Sample_ID",
+                        on="_join_key_temp",
                         how="left",  # Keep all abundance rows
                     )
+
+                    if "_join_key_temp" in combined.columns:
+                        combined = combined.drop(columns=["_join_key_temp"])
+
                     # Column order: metadata first, then abundance
                     renamed_meta_cols = [rename_map.get(c, c) for c in meta_cols_to_add]
                     abund_cols = [c for c in combined.columns if c != "Sample_ID" and c not in renamed_meta_cols]
