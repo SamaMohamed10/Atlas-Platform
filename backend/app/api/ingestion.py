@@ -65,6 +65,12 @@ async def upload_dataset(
     is_time_series: bool = Form(False),
     is_public: bool = Form(False),
     abundance_type: str = Form("relative"),
+    abundance_join_col: str | None = Form(None),
+    metadata_join_col: str | None = Form(None),
+    abundance_prefix_add: str | None = Form(None),
+    abundance_prefix_del: str | None = Form(None),
+    abundance_suffix_add: str | None = Form(None),
+    abundance_suffix_del: str | None = Form(None),
     is_transposed: bool = Form(False),
     is_metadata_transposed: bool = Form(False),
     current_scientist: Scientist = Depends(get_current_scientist),
@@ -81,22 +87,25 @@ async def upload_dataset(
             detail=f"Abundance file must be one of {sorted(_ALLOWED_ABUNDANCE_EXTS)}. Got '{data_ext}'.",
         )
 
-    # Read blobs
+    # Read and transpose abundance if requested
     data_bytes = await data_file.read()
     if is_transposed:
-        import pandas as pd
         abund_df = _parse_bytes_local(data_bytes, data_file.filename or "data.csv")
-        first_col = abund_df.columns[0]
-        abund_df = abund_df.set_index(first_col).T.reset_index()
-        abund_df = abund_df.rename(columns={"index": first_col})
-
-        out_buf = io.StringIO()
-        abund_df.to_csv(out_buf, index=False)
-        data_bytes = out_buf.getvalue().encode("utf-8")
-
-        orig_name = data_file.filename or "data.csv"
-        base, _ = os.path.splitext(orig_name)
-        data_file.filename = f"{base}_transposed.csv"
+        if not abund_df.empty:
+            first_col = abund_df.columns[0]
+            abund_df = abund_df.set_index(first_col).T.reset_index()
+            abund_df = abund_df.rename(columns={"index": first_col})
+            
+            import io
+            ext = _ext(data_file.filename or "")
+            if ext == ".xlsx":
+                out_buf = io.BytesIO()
+                abund_df.to_excel(out_buf, index=False)
+                data_bytes = out_buf.getvalue()
+            elif ext in (".tsv", ".txt"):
+                data_bytes = abund_df.to_csv(index=False, sep="\t").encode("utf-8")
+            else:
+                data_bytes = abund_df.to_csv(index=False).encode("utf-8")
 
     data_info = _file_info(data_file.filename or "data", data_bytes)
 
@@ -111,20 +120,22 @@ async def upload_dataset(
             )
         metadata_bytes = await metadata_file.read()
         if is_metadata_transposed:
-            import pandas as pd
             meta_df = _parse_bytes_local(metadata_bytes, metadata_file.filename)
-            first_col = meta_df.columns[0]
-            meta_df = meta_df.set_index(first_col).T.reset_index()
-            meta_df = meta_df.rename(columns={"index": first_col})
-
-            out_buf = io.StringIO()
-            meta_df.to_csv(out_buf, index=False)
-            metadata_bytes = out_buf.getvalue().encode("utf-8")
-
-            orig_name = metadata_file.filename or "metadata.csv"
-            base, _ = os.path.splitext(orig_name)
-            metadata_file.filename = f"{base}_transposed.csv"
-
+            if not meta_df.empty:
+                first_col = meta_df.columns[0]
+                meta_df = meta_df.set_index(first_col).T.reset_index()
+                meta_df = meta_df.rename(columns={"index": first_col})
+                
+                import io
+                if meta_ext == ".xlsx":
+                    out_buf = io.BytesIO()
+                    meta_df.to_excel(out_buf, index=False)
+                    metadata_bytes = out_buf.getvalue()
+                elif meta_ext in (".tsv", ".txt"):
+                    metadata_bytes = meta_df.to_csv(index=False, sep="\t").encode("utf-8")
+                else:
+                    metadata_bytes = meta_df.to_csv(index=False).encode("utf-8")
+        
         metadata_info = _file_info(metadata_file.filename, metadata_bytes)
 
     # Count rows / columns
@@ -168,8 +179,12 @@ async def upload_dataset(
         is_time_series=is_time_series,
         is_public=is_public,
         abundance_type=abundance_type,
-        is_transposed=False,  # Saved physically transposed, no double dynamic transposing needed
-        is_metadata_transposed=False,  # Saved physically transposed, no double dynamic transposing needed
+        abundance_join_col=abundance_join_col,
+        metadata_join_col=metadata_join_col,
+        abundance_prefix_add=abundance_prefix_add,
+        abundance_prefix_del=abundance_prefix_del,
+        abundance_suffix_add=abundance_suffix_add,
+        abundance_suffix_del=abundance_suffix_del,
     )
     await DataRepository(db_session).add(record)
 
@@ -180,10 +195,17 @@ async def upload_dataset(
     )
 
 
+
 @router.post("/preview")
 async def preview_dataset(
     data_file: UploadFile = File(...),
     metadata_file: UploadFile | None = File(None),
+    abundance_join_col: str | None = Form(None),
+    metadata_join_col: str | None = Form(None),
+    abundance_prefix_add: str | None = Form(None),
+    abundance_prefix_del: str | None = Form(None),
+    abundance_suffix_add: str | None = Form(None),
+    abundance_suffix_del: str | None = Form(None),
     is_transposed: bool = Form(False),
     is_metadata_transposed: bool = Form(False),
     current_scientist: Scientist = Depends(get_current_scientist),
@@ -195,12 +217,26 @@ async def preview_dataset(
         # Parse abundance file
         data_bytes = await data_file.read()
         abund_df = _parse_bytes_local(data_bytes, data_file.filename or "data.csv")
-        
+
         # Apply transposition if requested
-        if is_transposed:
+        if is_transposed and not abund_df.empty:
             first_col = abund_df.columns[0]
             abund_df = abund_df.set_index(first_col).T.reset_index()
             abund_df = abund_df.rename(columns={"index": first_col})
+
+        # Apply prefix/suffix transformations to abundance keys if specified
+        join_col = abundance_join_col or (abund_df.columns[0] if len(abund_df.columns) > 0 else "")
+        if join_col and join_col in abund_df.columns:
+            left_keys = abund_df[join_col].astype(str)
+            if abundance_prefix_del:
+                left_keys = left_keys.apply(lambda k: k[len(abundance_prefix_del):] if k.startswith(abundance_prefix_del) else k)
+            if abundance_prefix_add:
+                left_keys = left_keys.apply(lambda k: abundance_prefix_add + k)
+            if abundance_suffix_del:
+                left_keys = left_keys.apply(lambda k: k[:-len(abundance_suffix_del)] if k.endswith(abundance_suffix_del) else k)
+            if abundance_suffix_add:
+                left_keys = left_keys.apply(lambda k: k + abundance_suffix_add)
+            abund_df[join_col] = left_keys
 
         abund_shape = {"rows": len(abund_df), "cols": len(abund_df.columns)}
         abund_preview = _get_preview_local(abund_df)
@@ -210,8 +246,8 @@ async def preview_dataset(
         if metadata_file and metadata_file.filename:
             meta_bytes = await metadata_file.read()
             meta_df = _parse_bytes_local(meta_bytes, metadata_file.filename)
-            
-            if is_metadata_transposed:
+
+            if is_metadata_transposed and not meta_df.empty:
                 first_col = meta_df.columns[0]
                 meta_df = meta_df.set_index(first_col).T.reset_index()
                 meta_df = meta_df.rename(columns={"index": first_col})
@@ -232,6 +268,7 @@ async def preview_dataset(
     except Exception as exc:
         logger.exception("Ingestion preview failed")
         raise HTTPException(status_code=400, detail=str(exc))
+
 
 
 def _parse_bytes_local(raw: bytes, name: str) -> pd.DataFrame:
@@ -278,8 +315,12 @@ async def get_datasets(
                 is_time_series=r.is_time_series,
                 is_public=r.is_public,
                 abundance_type=r.abundance_type,
-                is_transposed=r.is_transposed,
-                is_metadata_transposed=r.is_metadata_transposed,
+                abundance_join_col=r.abundance_join_col,
+                metadata_join_col=r.metadata_join_col,
+                abundance_prefix_add=r.abundance_prefix_add,
+                abundance_prefix_del=r.abundance_prefix_del,
+                abundance_suffix_add=r.abundance_suffix_add,
+                abundance_suffix_del=r.abundance_suffix_del,
                 sample_id_header=r.sample_id_header,
                 patient_id_header=r.patient_id_header,
             )
@@ -391,6 +432,76 @@ async def get_dataset_columns(
         return {"columns": columns_info}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to parse columns: {str(exc)}")
+
+
+@router.get("/datasets/{data_id}/preview")
+async def get_dataset_preview(
+    data_id: int,
+    current_scientist: Scientist = Depends(get_current_scientist),
+    db_session: AsyncSession = Depends(get_db_session),
+):
+    repo = DataRepository(db_session)
+    record = await repo.get_by_id(data_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Data record not found")
+    if record.scientist_id != current_scientist.id:
+        raise HTTPException(status_code=403, detail="You cannot access a dataset that does not belong to you.")
+        
+    try:
+        from app.services.pipeline_runner import _load_dataframe, _load_metadata
+        abund_df = _load_dataframe(record)
+        meta_df = _load_metadata(record)
+        
+        # Apply saved prefix/suffix to show user the transformed keys in the preview
+        if (
+            record.abundance_prefix_add
+            or record.abundance_prefix_del
+            or record.abundance_suffix_add
+            or record.abundance_suffix_del
+        ):
+            join_col = record.abundance_join_col or abund_df.columns[0]
+            if join_col in abund_df.columns:
+                left_keys = abund_df[join_col].astype(str)
+                if record.abundance_prefix_del:
+                    prefix_del = record.abundance_prefix_del
+                    left_keys = left_keys.apply(
+                        lambda k: k[len(prefix_del):] if k.startswith(prefix_del) else k
+                    )
+                if record.abundance_prefix_add:
+                    prefix_add = record.abundance_prefix_add
+                    left_keys = left_keys.apply(lambda k: prefix_add + k)
+                if record.abundance_suffix_del:
+                    suffix_del = record.abundance_suffix_del
+                    left_keys = left_keys.apply(
+                        lambda k: k[:-len(suffix_del)] if k.endswith(suffix_del) else k
+                    )
+                if record.abundance_suffix_add:
+                    suffix_add = record.abundance_suffix_add
+                    left_keys = left_keys.apply(lambda k: k + suffix_add)
+                abund_df[join_col] = left_keys
+
+        abund_shape = {"rows": len(abund_df), "cols": len(abund_df.columns)}
+        abund_preview = _get_preview_local(abund_df)
+        
+        meta_shape = None
+        meta_preview = None
+        if meta_df is not None:
+            meta_shape = {"rows": len(meta_df), "cols": len(meta_df.columns)}
+            meta_preview = _get_preview_local(meta_df)
+            
+        return {
+            "abundance": {
+                "shape": abund_shape,
+                "preview": abund_preview
+            },
+            "metadata": {
+                "shape": meta_shape,
+                "preview": meta_preview
+            } if meta_df is not None else None
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────

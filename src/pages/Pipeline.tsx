@@ -4,7 +4,7 @@ import { PageLayout } from '../components/layout/PageLayout';
 import { Card } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
-import { Play, Save, Database, History, AlertCircle, CheckCircle, Info, Trash } from 'lucide-react';
+import { Play, Save, Database, History, AlertCircle, CheckCircle, Info, Trash, Eye } from 'lucide-react';
 import { cn } from '../utils/cn';
 import { getState, useAppStore, loadExperiments } from '../store/appStore';
 import { fetchDatasets, fetchDatasetColumns, previewPreprocessing, saveOrRunPipeline, runExperiment } from '../services/api';
@@ -37,6 +37,7 @@ export function Pipeline() {
   const [selectedDatasetId, setSelectedDatasetId] = useState<number | null>(activeDatasetId);
   const [columns, setColumns] = useState<DatasetColumn[]>([]);
   const [columnsLoading, setColumnsLoading] = useState(false);
+  const [rawPreviewOpen, setRawPreviewOpen] = useState(false);
 
   useEffect(() => {
     fetchDatasets()
@@ -354,6 +355,11 @@ export function Pipeline() {
               <Button variant="outline" size="sm" onClick={() => navigate('/ingest')}>Upload Dataset</Button>
             )}
             {selectedDatasetId && <Badge variant="emerald">ID {selectedDatasetId}</Badge>}
+            {selectedDatasetId && (
+              <Button variant="outline" size="sm" icon={<Eye size={13} />} onClick={() => setRawPreviewOpen(true)}>
+                Preview Raw Data
+              </Button>
+            )}
           </div>
         </Card>
 
@@ -548,6 +554,7 @@ export function Pipeline() {
         </>
       )}
       <PreviewModal open={previewOpen} onClose={() => setPreviewOpen(false)} dataId={selectedDatasetId} steps={steps} columns={columns} />
+      <PreviewModal open={rawPreviewOpen} onClose={() => setRawPreviewOpen(false)} rawDatasetId={selectedDatasetId} />
 
       {/* Toast container */}
       <div className="fixed bottom-5 right-5 z-[100] flex flex-col gap-2.5 max-w-sm w-full pointer-events-none">

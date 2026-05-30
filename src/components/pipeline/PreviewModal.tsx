@@ -3,7 +3,7 @@ import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { AlertCircle, Eye } from 'lucide-react';
 import { cn } from '../../utils/cn';
-import { previewPreprocessing, previewIngestion } from '../../services/api';
+import { previewPreprocessing, previewIngestion, fetchDatasetPreview } from '../../services/api';
 import type { PreprocessingStepInstance, PreprocessingPreviewResponse, DatasetColumn, IngestionPreviewResponse } from '../../services/api';
 
 // ─── TransposeToggle ───────────────────────────────────────────────────────────
@@ -57,10 +57,19 @@ interface Props {
   // Ingestion mode props
   abundanceFile?: File | null;
   metadataFile?: File | null;
-  isAbundanceTransposed?: boolean;
+  abundanceJoinCol?: string;
+  metadataJoinCol?: string;
+  abundancePrefixAdd?: string;
+  abundancePrefixDel?: string;
+  abundanceSuffixAdd?: string;
+  abundanceSuffixDel?: string;
+  isTransposed?: boolean;
   isMetadataTransposed?: boolean;
   onChangeAbundanceTransposed?: (val: boolean) => void;
   onChangeMetadataTransposed?: (val: boolean) => void;
+
+  // Stored Raw Preview mode props
+  rawDatasetId?: number | null;
 }
 
 export function PreviewModal({
@@ -71,12 +80,19 @@ export function PreviewModal({
   columns = [],
   abundanceFile,
   metadataFile,
-  isAbundanceTransposed,
+  abundanceJoinCol,
+  metadataJoinCol,
+  abundancePrefixAdd,
+  abundancePrefixDel,
+  abundanceSuffixAdd,
+  abundanceSuffixDel,
+  isTransposed,
   isMetadataTransposed,
   onChangeAbundanceTransposed,
   onChangeMetadataTransposed,
+  rawDatasetId,
 }: Props) {
-  const isIngestion = !!abundanceFile;
+  const isIngestion = !!abundanceFile || !!rawDatasetId;
   const [activeTab, setActiveTab] = useState<'before' | 'after' | 'abundance' | 'metadata'>('before');
   const [internalLoading, setInternalLoading] = useState(false);
   const [preprocessingData, setPreprocessingData] = useState<PreprocessingPreviewResponse | null>(null);
@@ -96,6 +112,22 @@ export function PreviewModal({
       setColOffset(0);
     }
   }, [open, isIngestion]);
+
+  // Raw dataset preview effect
+  useEffect(() => {
+    if (!open || !rawDatasetId) return;
+
+    setInternalLoading(true);
+    setInternalError(null);
+
+    fetchDatasetPreview(rawDatasetId)
+      .then(res => {
+        setIngestionPreviewData(res);
+        setColOffset(0);
+      })
+      .catch(err => setInternalError(err instanceof Error ? err.message : 'Failed to load dataset preview'))
+      .finally(() => setInternalLoading(false));
+  }, [open, rawDatasetId]);
 
   // Preprocessing preview effect
   useEffect(() => {
@@ -132,8 +164,14 @@ export function PreviewModal({
     if (metadataFile) {
       form.append('metadata_file', metadataFile);
     }
-    form.append('is_transposed', String(isAbundanceTransposed));
-    form.append('is_metadata_transposed', String(isMetadataTransposed));
+    if (abundanceJoinCol) form.append('abundance_join_col', abundanceJoinCol);
+    if (metadataJoinCol) form.append('metadata_join_col', metadataJoinCol);
+    if (abundancePrefixAdd) form.append('abundance_prefix_add', abundancePrefixAdd);
+    if (abundancePrefixDel) form.append('abundance_prefix_del', abundancePrefixDel);
+    if (abundanceSuffixAdd) form.append('abundance_suffix_add', abundanceSuffixAdd);
+    if (abundanceSuffixDel) form.append('abundance_suffix_del', abundanceSuffixDel);
+    if (isTransposed) form.append('is_transposed', String(isTransposed));
+    if (isMetadataTransposed) form.append('is_metadata_transposed', String(isMetadataTransposed));
 
     previewIngestion(form)
       .then(res => {
@@ -142,7 +180,20 @@ export function PreviewModal({
       })
       .catch(err => setInternalError(err instanceof Error ? err.message : 'Failed to generate preview'))
       .finally(() => setInternalLoading(false));
-  }, [open, isIngestion, abundanceFile, metadataFile, isAbundanceTransposed, isMetadataTransposed]);
+  }, [
+    open,
+    isIngestion,
+    abundanceFile,
+    metadataFile,
+    abundanceJoinCol,
+    metadataJoinCol,
+    abundancePrefixAdd,
+    abundancePrefixDel,
+    abundanceSuffixAdd,
+    abundanceSuffixDel,
+    isTransposed,
+    isMetadataTransposed,
+  ]);
 
   const current = isIngestion
     ? (ingestionPreviewData ? ingestionPreviewData[activeTab as 'abundance' | 'metadata'] : null)
@@ -222,7 +273,7 @@ export function PreviewModal({
           totalCols={totalCols}
           metaColNames={metaColNames}
           current={current}
-          isAbundanceTransposed={isAbundanceTransposed}
+          isAbundanceTransposed={isTransposed}
           isMetadataTransposed={isMetadataTransposed}
           onChangeAbundanceTransposed={onChangeAbundanceTransposed}
           onChangeMetadataTransposed={onChangeMetadataTransposed}

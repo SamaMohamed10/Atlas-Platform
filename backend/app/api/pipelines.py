@@ -101,12 +101,23 @@ async def preview_preprocessing(
         import numpy as np
         import math
         
+        from app.services.pipeline_runner import _join_metadata
         df = _load_dataframe(record)
         meta = _load_metadata(record)
         if meta is not None:
-            df_joined = meta.join(df, how="inner")
+            df_joined = _join_metadata(
+                df,
+                meta,
+                abundance_join_col=record.abundance_join_col,
+                metadata_join_col=record.metadata_join_col,
+                abundance_prefix_add=record.abundance_prefix_add,
+                abundance_prefix_del=record.abundance_prefix_del,
+                abundance_suffix_add=record.abundance_suffix_add,
+                abundance_suffix_del=record.abundance_suffix_del,
+            )
         else:
             df_joined = df.copy()
+
 
         shape_before = {"rows": len(df_joined), "cols": len(df_joined.columns)}
         

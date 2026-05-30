@@ -89,8 +89,12 @@ export type DatasetItem = {
   patient_id_header: string | null;
   is_public: boolean;
   abundance_type: 'relative' | 'absolute' | string;
-  is_transposed: boolean;
-  is_metadata_transposed: boolean;
+  abundance_join_col: string | null;
+  metadata_join_col: string | null;
+  abundance_prefix_add: string | null;
+  abundance_prefix_del: string | null;
+  abundance_suffix_add: string | null;
+  abundance_suffix_del: string | null;
 };
 
 export async function uploadDataset(form: FormData): Promise<IngestionResponse> {
@@ -131,6 +135,13 @@ export async function fetchDatasets(): Promise<DatasetItem[]> {
   });
   const data = await handleResponse<{ datasets: DatasetItem[] }>(res);
   return data.datasets;
+}
+
+export async function fetchDatasetPreview(datasetId: number): Promise<IngestionPreviewResponse> {
+  const res = await fetch(`${BASE}/ingestion/datasets/${datasetId}/preview`, {
+    headers: authHeaders(),
+  });
+  return handleResponse<IngestionPreviewResponse>(res);
 }
 
 export async function deleteDataset(dataId: number): Promise<void> {
