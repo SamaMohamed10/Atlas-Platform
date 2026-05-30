@@ -10,7 +10,7 @@ import ConfirmDialog from '../components/ui/ConfirmDialog';
 import {
   FileText, Table, ChevronRight,
   CheckCircle, AlertCircle, Trash2,
-  ArrowRight, Layers, Clock, Trash,
+  ArrowRight, Layers, Clock, Trash, MinusCircle,
 } from 'lucide-react';
 import { cn } from '../utils/cn';
 import { useAuthStore } from '../store/authStore';
@@ -1221,25 +1221,27 @@ export function DataIngestion() {
               <CardBody>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {[
-                    { label: 'Abundance file', detail: abundanceFile?.name ?? 'Not uploaded', ok: Boolean(abundanceFile) },
-                    { label: 'Sample ID column', detail: sampleIdColumn || 'Not set', ok: Boolean(sampleIdColumn) },
-                    { label: 'Patient/Subject ID Column', detail: patientIdColumn || 'Not set', ok: Boolean(patientIdColumn) },
-                    { label: 'Transpose Abundance', detail: isTransposed ? 'Yes (Sample IDs in columns)' : 'No (Sample IDs in rows)', ok: true },
+                    { label: 'Abundance file', detail: abundanceFile?.name ?? 'Not uploaded', ok: Boolean(abundanceFile), skipped: false },
+                    { label: 'Sample ID column', detail: sampleIdColumn || 'N/A — No metadata', ok: Boolean(sampleIdColumn), skipped: !metadataFile },
+                    { label: 'Patient/Subject ID Column', detail: patientIdColumn || 'N/A — No metadata', ok: Boolean(patientIdColumn), skipped: !metadataFile },
+                    { label: 'Transpose Abundance', detail: isTransposed ? 'Yes (Sample IDs in columns)' : 'No (Sample IDs in rows)', ok: true, skipped: false },
                     ...(metadataFile ? [
-                      { label: 'Transpose Metadata', detail: isMetadataTransposed ? 'Yes' : 'No', ok: true },
-                      { label: 'Abundance Join Column', detail: abundanceJoinCol || 'Default (First Column)', ok: true },
-                      { label: 'Metadata Join Column', detail: metadataJoinCol || 'Not set', ok: Boolean(metadataJoinCol) },
-                      { label: 'Abundance Prefix (Remove / Add)', detail: `${abundancePrefixDel || 'None'} / ${abundancePrefixAdd || 'None'}`, ok: true },
-                      { label: 'Abundance Suffix (Remove / Add)', detail: `${abundanceSuffixDel || 'None'} / ${abundanceSuffixAdd || 'None'}`, ok: true },
+                      { label: 'Transpose Metadata', detail: isMetadataTransposed ? 'Yes' : 'No', ok: true, skipped: false },
+                      { label: 'Abundance Join Column', detail: abundanceJoinCol || 'Default (First Column)', ok: true, skipped: false },
+                      { label: 'Metadata Join Column', detail: metadataJoinCol || 'Not set', ok: Boolean(metadataJoinCol), skipped: false },
+                      { label: 'Abundance Prefix (Remove / Add)', detail: `${abundancePrefixDel || 'None'} / ${abundancePrefixAdd || 'None'}`, ok: true, skipped: false },
+                      { label: 'Abundance Suffix (Remove / Add)', detail: `${abundanceSuffixDel || 'None'} / ${abundanceSuffixAdd || 'None'}`, ok: true, skipped: false },
                     ] : []),
-                    { label: 'Visibility', detail: isPublic ? 'Public' : 'Private', ok: true },
+                    { label: 'Visibility', detail: isPublic ? 'Public' : 'Private', ok: true, skipped: false },
                   ].map(check => (
                     <div key={check.label} className="flex items-start gap-3 p-3 bg-slate-900/40 rounded-xl">
-                      {check.ok
-                        ? <CheckCircle size={15} className="text-emerald-400 mt-0.5 shrink-0" />
-                        : <AlertCircle size={15} className="text-rose-400 mt-0.5 shrink-0" />}
+                      {check.skipped
+                        ? <MinusCircle size={15} className="text-slate-600 mt-0.5 shrink-0" />
+                        : check.ok
+                          ? <CheckCircle size={15} className="text-emerald-400 mt-0.5 shrink-0" />
+                          : <AlertCircle size={15} className="text-rose-400 mt-0.5 shrink-0" />}
                       <div>
-                        <p className="text-xs font-semibold text-slate-300">{check.label}</p>
+                        <p className={cn('text-xs font-semibold', check.skipped ? 'text-slate-600' : 'text-slate-300')}>{check.label}</p>
                         <p className="text-xs text-slate-500 mt-0.5">{check.detail}</p>
                       </div>
                     </div>
