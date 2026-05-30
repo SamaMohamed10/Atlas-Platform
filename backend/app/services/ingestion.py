@@ -46,6 +46,7 @@ class DatasetPayload:
     is_public: bool
     abundance_type: str
     is_transposed: bool
+    is_metadata_transposed: bool
 
 
 async def list_datasets(session: AsyncSession, scientist_id: int) -> DatasetListResponse:
@@ -62,6 +63,7 @@ async def list_datasets(session: AsyncSession, scientist_id: int) -> DatasetList
             is_public=record.is_public,
             abundance_type=record.abundance_type,
             is_transposed=record.is_transposed,
+            is_metadata_transposed=record.is_metadata_transposed,
         )
         for record in records
     ]
@@ -101,6 +103,7 @@ async def get_dataset_payload(
         is_public=record.is_public,
         abundance_type=record.abundance_type,
         is_transposed=record.is_transposed,
+        is_metadata_transposed=record.is_metadata_transposed,
     )
 
 

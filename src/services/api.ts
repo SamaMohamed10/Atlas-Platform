@@ -89,7 +89,12 @@ export type DatasetItem = {
   patient_id_header: string | null;
   is_public: boolean;
   abundance_type: 'relative' | 'absolute' | string;
-  is_transposed: boolean;
+  abundance_join_col: string | null;
+  metadata_join_col: string | null;
+  abundance_prefix_add: string | null;
+  abundance_prefix_del: string | null;
+  abundance_suffix_add: string | null;
+  abundance_suffix_del: string | null;
 };
 
 export async function uploadDataset(form: FormData): Promise<IngestionResponse> {
@@ -101,12 +106,42 @@ export async function uploadDataset(form: FormData): Promise<IngestionResponse> 
   return handleResponse<IngestionResponse>(res);
 }
 
+export interface IngestionPreviewTable {
+  shape: { rows: number; cols: number };
+  preview: {
+    columns: string[];
+    rows: Record<string, any>[];
+  };
+}
+
+export interface IngestionPreviewResponse {
+  abundance: IngestionPreviewTable;
+  metadata: IngestionPreviewTable | null;
+}
+
+export async function previewIngestion(form: FormData): Promise<IngestionPreviewResponse> {
+  const res = await fetch(`${BASE}/ingestion/preview`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: form,
+  });
+  return handleResponse<IngestionPreviewResponse>(res);
+}
+
+
 export async function fetchDatasets(): Promise<DatasetItem[]> {
   const res = await fetch(`${BASE}/ingestion/datasets`, {
     headers: authHeaders(),
   });
   const data = await handleResponse<{ datasets: DatasetItem[] }>(res);
   return data.datasets;
+}
+
+export async function fetchDatasetPreview(datasetId: number): Promise<IngestionPreviewResponse> {
+  const res = await fetch(`${BASE}/ingestion/datasets/${datasetId}/preview`, {
+    headers: authHeaders(),
+  });
+  return handleResponse<IngestionPreviewResponse>(res);
 }
 
 export async function deleteDataset(dataId: number): Promise<void> {

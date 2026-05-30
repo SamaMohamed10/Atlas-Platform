@@ -41,6 +41,11 @@ class Data(Base):
     is_time_series: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     abundance_type: Mapped[str] = mapped_column(String(16), nullable=False, default="relative")
-    is_transposed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    abundance_join_col: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    metadata_join_col: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    abundance_prefix_add: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    abundance_prefix_del: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    abundance_suffix_add: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    abundance_suffix_del: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     scientist: Mapped[Scientist] = relationship("Scientist", back_populates="data_records")

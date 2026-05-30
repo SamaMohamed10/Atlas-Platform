@@ -46,8 +46,18 @@ async def run_experiment_pipeline(
     # 2. Join metadata (derives SubjectID from SampleID if needed)
     meta_df = _load_metadata(data_record)
     if meta_df is not None:
-        abund_df = _join_metadata(abund_df, meta_df)
+        abund_df = _join_metadata(
+            abund_df,
+            meta_df,
+            abundance_join_col=getattr(data_record, "abundance_join_col", None),
+            metadata_join_col=getattr(data_record, "metadata_join_col", None),
+            abundance_prefix_add=getattr(data_record, "abundance_prefix_add", None),
+            abundance_prefix_del=getattr(data_record, "abundance_prefix_del", None),
+            abundance_suffix_add=getattr(data_record, "abundance_suffix_add", None),
+            abundance_suffix_del=getattr(data_record, "abundance_suffix_del", None),
+        )
         logger.info("After metadata join: %d rows × %d cols", *abund_df.shape)
+
 
     # 3. Preprocess numeric features only
     abund_df = _apply_preprocessing(abund_df, preprocessing_steps, hyperparameters, meta_df)
@@ -118,74 +128,113 @@ def _parse_bytes(raw: bytes, name: str) -> pd.DataFrame:
 # ─── Metadata join ─────────────────────────────────────────────────────────────
 
 
-def _join_metadata(abund: pd.DataFrame, meta: pd.DataFrame) -> pd.DataFrame:
+def _join_metadata(
+    abund: pd.DataFrame,
+    meta: pd.DataFrame,
+    abundance_join_col: str | None = None,
+    metadata_join_col: str | None = None,
+    abundance_prefix_add: str | None = None,
+    abundance_prefix_del: str | None = None,
+    abundance_suffix_add: str | None = None,
+    abundance_suffix_del: str | None = None,
+) -> pd.DataFrame:
     """
-    Strategy:
-      1. Try direct SampleID → SubjectID match
-      2. Derive SubjectID = everything before the last '-' in SampleID
-         e.g. ZOZOW1T-1010 → ZOZOW1T
-      3. Merge on the derived key
+    Joins abundance and metadata tables.
+    If custom join settings are provided, applies prefix/suffix transformations
+    (strip if present, otherwise append) and merges on those columns.
+    Otherwise, falls back to direct matching or derived SubjectID heuristics.
     """
     abund = abund.copy()
-    sample_col = _find_col(abund, ["SampleID", "sample_id", "Sample_ID", "Sample"])
-    subject_col = _find_col(
-        meta, ["SubjectID", "subject_id", "Subject_ID", "PatientID", "patient_id"]
-    )
+    
+    # 1. Determine join columns
+    sample_col = abundance_join_col
+    if not sample_col:
+        sample_col = _find_col(abund, ["SampleID", "sample_id", "Sample_ID", "Sample"])
+        if not sample_col and len(abund.columns) > 0:
+            sample_col = abund.columns[0]
+            
+    subject_col = metadata_join_col
+    if not subject_col:
+        subject_col = _find_col(
+            meta, ["SubjectID", "subject_id", "Subject_ID", "PatientID", "patient_id"]
+        )
+        if not subject_col and len(meta.columns) > 0:
+            subject_col = meta.columns[0]
 
     if not sample_col or not subject_col:
         logger.warning("Cannot join metadata: sample/subject ID columns not found.")
         return abund
 
-    # Strategy 1: direct match (SampleID == SubjectID)
-    direct_overlap = set(abund[sample_col]) & set(meta[subject_col])
-    if len(direct_overlap) > 5:
+    # 2. Apply prefix/suffix transformations to abundance keys if specified
+    left_keys = abund[sample_col].astype(str).copy()
+    if abundance_prefix_del:
+        left_keys = left_keys.apply(
+            lambda k: k[len(abundance_prefix_del):] if k.startswith(abundance_prefix_del) else k
+        )
+    if abundance_prefix_add:
+        left_keys = left_keys.apply(lambda k: abundance_prefix_add + k)
+    if abundance_suffix_del:
+        left_keys = left_keys.apply(
+            lambda k: k[:-len(abundance_suffix_del)] if k.endswith(abundance_suffix_del) else k
+        )
+    if abundance_suffix_add:
+        left_keys = left_keys.apply(lambda k: k + abundance_suffix_add)
+        
+    abund["_temp_join_key"] = left_keys
+
+    # 3. Perform the merge
+    direct_overlap = set(abund["_temp_join_key"]) & set(meta[subject_col])
+    if len(direct_overlap) > 0:
         merged = abund.merge(
             meta,
-            left_on=sample_col,
+            left_on="_temp_join_key",
             right_on=subject_col,
             how="left",
             suffixes=("", "_meta"),
         )
+        merged = merged.drop(columns=["_temp_join_key"], errors="ignore")
         logger.info(
-            "Metadata joined directly on %s: %d rows matched",
-            sample_col,
+            "Metadata joined using keys: %d rows matched",
             len(direct_overlap),
         )
         return merged
 
-    # Strategy 2: derive SubjectID from SampleID by extracting everything before
-    # the first -DIGITS segment.  This handles multi-segment IDs correctly:
-    #   ZOZOW1T-1010      → ZOZOW1T
-    #   ZOZOW1T-1022-1    → ZOZOW1T  (old regex gave ZOZOW1T-1022 — wrong)
-    #   ZOZOW1T-4021-1A   → ZOZOW1T  (old regex left this unchanged — wrong)
-    import re as _re
+    # Fallback to strategy 2 from original if no overlap found with custom keys
+    # (only if custom settings were not explicitly specified)
+    if (
+        not abundance_prefix_add
+        and not abundance_prefix_del
+        and not abundance_suffix_add
+        and not abundance_suffix_del
+        and not abundance_join_col
+        and not metadata_join_col
+    ):
+        import re as _re
+        def _strip_to_subject(sid: str) -> str:
+            m = _re.match(r"^([A-Za-z0-9]+)-", str(sid))
+            return m.group(1) if m else sid
 
-    def _strip_to_subject(sid: str) -> str:
-        m = _re.match(r"^([A-Za-z0-9]+)-", str(sid))
-        return m.group(1) if m else sid
+        abund["_subject_key"] = abund[sample_col].apply(_strip_to_subject)
+        derived_overlap = set(abund["_subject_key"]) & set(meta[subject_col])
+        if len(derived_overlap) > 5:
+            merged = abund.merge(
+                meta,
+                left_on="_subject_key",
+                right_on=subject_col,
+                how="left",
+                suffixes=("", "_meta"),
+            )
+            merged = merged.drop(columns=["_subject_key", "_temp_join_key"], errors="ignore")
+            logger.info(
+                "Metadata joined via derived SubjectID fallback: %d subjects matched",
+                len(derived_overlap),
+            )
+            return merged
 
-    abund["_subject_key"] = abund[sample_col].apply(_strip_to_subject)
-    derived_overlap = set(abund["_subject_key"]) & set(meta[subject_col])
-    if len(derived_overlap) > 5:
-        merged = abund.merge(
-            meta,
-            left_on="_subject_key",
-            right_on=subject_col,
-            how="left",
-            suffixes=("", "_meta"),
-        )
-        merged = merged.drop(columns=["_subject_key"], errors="ignore")
-        logger.info(
-            "Metadata joined via derived SubjectID: %d subjects matched",
-            len(derived_overlap),
-        )
-        return merged
-
-    abund = abund.drop(columns=["_subject_key"], errors="ignore")
+    abund = abund.drop(columns=["_temp_join_key"], errors="ignore")
     logger.warning(
-        "Metadata join: no significant overlap found (%d direct, %d derived).",
+        "Metadata join: no significant overlap found (%d overlapping).",
         len(direct_overlap),
-        len(derived_overlap),
     )
     return abund
 

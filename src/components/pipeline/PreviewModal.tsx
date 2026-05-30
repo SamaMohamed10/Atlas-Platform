@@ -1,13 +1,45 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { AlertCircle, Eye } from 'lucide-react';
 import { cn } from '../../utils/cn';
-import { previewPreprocessing } from '../../services/api';
-import type { PreprocessingStepInstance, PreprocessingPreviewResponse, DatasetColumn } from '../../services/api';
+import { previewPreprocessing, previewIngestion, fetchDatasetPreview } from '../../services/api';
+import type { PreprocessingStepInstance, PreprocessingPreviewResponse, DatasetColumn, IngestionPreviewResponse } from '../../services/api';
+
+// ─── TransposeToggle ───────────────────────────────────────────────────────────
+interface TransposeToggleProps {
+  value: boolean;
+  onChange: (val: boolean) => void;
+  className?: string;
+}
+
+export function TransposeToggle({ value, onChange, className }: TransposeToggleProps) {
+  return (
+    <div className={cn("inline-flex items-center gap-2.5", className)}>
+      <span className="text-xs font-semibold text-slate-300">Transpose</span>
+      <button
+        type="button"
+        onClick={() => onChange(!value)}
+        className={cn(
+          "relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out focus:outline-none",
+          value ? "bg-cyan-500" : "bg-slate-800"
+        )}
+      >
+        <span
+          className={cn(
+            "pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 ease-in-out mt-0.5 ml-0.5",
+            value ? "translate-x-4" : "translate-x-0"
+          )}
+        />
+      </button>
+    </div>
+  );
+}
 
 // ─── PreviewModal ─────────────────────────────────────────────────────────────
-// Shows before/after table slices after running the current pipeline.
+// Shows table slices of your dataset. Supports:
+//   1. Preprocessing mode (dataId & steps provided)
+//   2. Ingestion mode (abundanceFile/metadataFile provided)
 // Column pagination: 50 cols per page. Row pagination: 10 rows per page.
 // Columns are color-coded: metadata columns vs abundance features.
 
@@ -16,55 +48,184 @@ const COLS_PER_PAGE = 50;
 interface Props {
   open: boolean;
   onClose: () => void;
-  dataId: number | null;
-  steps: PreprocessingStepInstance[];
+  
+  // Pipeline Preprocessing mode props
+  dataId?: number | null;
+  steps?: PreprocessingStepInstance[];
   columns?: DatasetColumn[];
+
+  // Ingestion mode props
+  abundanceFile?: File | null;
+  metadataFile?: File | null;
+  abundanceJoinCol?: string;
+  metadataJoinCol?: string;
+  abundancePrefixAdd?: string;
+  abundancePrefixDel?: string;
+  abundanceSuffixAdd?: string;
+  abundanceSuffixDel?: string;
+  isTransposed?: boolean;
+  isMetadataTransposed?: boolean;
+  onChangeAbundanceTransposed?: (val: boolean) => void;
+  onChangeMetadataTransposed?: (val: boolean) => void;
+
+  // Stored Raw Preview mode props
+  rawDatasetId?: number | null;
 }
 
-export function PreviewModal({ open, onClose, dataId, steps, columns = [] }: Props) {
-  const [activeTab, setActiveTab] = useState<'before' | 'after'>('before');
-  const [loading, setLoading] = useState(false);
-  const [previewData, setPreviewData] = useState<PreprocessingPreviewResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+export function PreviewModal({
+  open,
+  onClose,
+  dataId,
+  steps,
+  columns = [],
+  abundanceFile,
+  metadataFile,
+  abundanceJoinCol,
+  metadataJoinCol,
+  abundancePrefixAdd,
+  abundancePrefixDel,
+  abundanceSuffixAdd,
+  abundanceSuffixDel,
+  isTransposed,
+  isMetadataTransposed,
+  onChangeAbundanceTransposed,
+  onChangeMetadataTransposed,
+  rawDatasetId,
+}: Props) {
+  const isIngestion = !!abundanceFile || !!rawDatasetId;
+  const [activeTab, setActiveTab] = useState<'before' | 'after' | 'abundance' | 'metadata'>('before');
+  const [internalLoading, setInternalLoading] = useState(false);
+  const [preprocessingData, setPreprocessingData] = useState<PreprocessingPreviewResponse | null>(null);
+  const [ingestionPreviewData, setIngestionPreviewData] = useState<IngestionPreviewResponse | null>(null);
+  const [internalError, setInternalError] = useState<string | null>(null);
   const [colOffset, setColOffset] = useState(0);
 
   const lastFetchedKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (!open || !dataId) return;
+    if (open) {
+      if (isIngestion) {
+        setActiveTab('abundance');
+      } else {
+        setActiveTab('before');
+      }
+      setColOffset(0);
+    }
+  }, [open, isIngestion]);
+
+  // Raw dataset preview effect
+  useEffect(() => {
+    if (!open || !rawDatasetId) return;
+
+    setInternalLoading(true);
+    setInternalError(null);
+
+    fetchDatasetPreview(rawDatasetId)
+      .then(res => {
+        setIngestionPreviewData(res);
+        setColOffset(0);
+      })
+      .catch(err => setInternalError(err instanceof Error ? err.message : 'Failed to load dataset preview'))
+      .finally(() => setInternalLoading(false));
+  }, [open, rawDatasetId]);
+
+  // Preprocessing preview effect
+  useEffect(() => {
+    if (!open || isIngestion || !dataId || !steps) return;
 
     const enabledSteps = steps.filter(s => s.enabled);
     const currentKey = `${dataId}-${JSON.stringify(enabledSteps)}`;
 
-    if (currentKey === lastFetchedKeyRef.current && previewData) {
+    if (currentKey === lastFetchedKeyRef.current && preprocessingData) {
       return;
     }
 
-    setLoading(true);
-    setError(null);
+    setInternalLoading(true);
+    setInternalError(null);
     previewPreprocessing({ data_id: dataId, preprocessing_steps: enabledSteps })
       .then(res => {
-        setPreviewData(res);
+        setPreprocessingData(res);
         setColOffset(0);
         lastFetchedKeyRef.current = currentKey;
       })
-      .catch(err => setError(err instanceof Error ? err.message : 'Failed to fetch preview'))
-      .finally(() => setLoading(false));
-  }, [open, dataId, steps, previewData]);
+      .catch(err => setInternalError(err instanceof Error ? err.message : 'Failed to fetch preview'))
+      .finally(() => setInternalLoading(false));
+  }, [open, isIngestion, dataId, steps, preprocessingData]);
 
-  const current = previewData ? previewData[activeTab] : null;
+  // Ingestion preview effect
+  useEffect(() => {
+    if (!open || !isIngestion || !abundanceFile) return;
+
+    setInternalLoading(true);
+    setInternalError(null);
+
+    const form = new FormData();
+    form.append('data_file', abundanceFile);
+    if (metadataFile) {
+      form.append('metadata_file', metadataFile);
+    }
+    if (abundanceJoinCol) form.append('abundance_join_col', abundanceJoinCol);
+    if (metadataJoinCol) form.append('metadata_join_col', metadataJoinCol);
+    if (abundancePrefixAdd) form.append('abundance_prefix_add', abundancePrefixAdd);
+    if (abundancePrefixDel) form.append('abundance_prefix_del', abundancePrefixDel);
+    if (abundanceSuffixAdd) form.append('abundance_suffix_add', abundanceSuffixAdd);
+    if (abundanceSuffixDel) form.append('abundance_suffix_del', abundanceSuffixDel);
+    if (isTransposed) form.append('is_transposed', String(isTransposed));
+    if (isMetadataTransposed) form.append('is_metadata_transposed', String(isMetadataTransposed));
+
+    previewIngestion(form)
+      .then(res => {
+        setIngestionPreviewData(res);
+        setColOffset(0);
+      })
+      .catch(err => setInternalError(err instanceof Error ? err.message : 'Failed to generate preview'))
+      .finally(() => setInternalLoading(false));
+  }, [
+    open,
+    isIngestion,
+    abundanceFile,
+    metadataFile,
+    abundanceJoinCol,
+    metadataJoinCol,
+    abundancePrefixAdd,
+    abundancePrefixDel,
+    abundanceSuffixAdd,
+    abundanceSuffixDel,
+    isTransposed,
+    isMetadataTransposed,
+  ]);
+
+  const current = isIngestion
+    ? (ingestionPreviewData ? ingestionPreviewData[activeTab as 'abundance' | 'metadata'] : null)
+    : (preprocessingData ? preprocessingData[activeTab as 'before' | 'after'] : null);
+
   const totalCols = current ? current.preview.columns.length : 0;
   const visibleColumns = current
     ? current.preview.columns.slice(colOffset, colOffset + COLS_PER_PAGE)
     : [];
 
   // Build a set of known metadata column names for coloring
-  const metaColNames = new Set(columns.filter(c => c.category === 'metadata').map(c => c.name));
+  const metaColNames = useMemo(() => {
+    if (isIngestion) {
+      if (!current) return new Set<string>();
+      if (activeTab === 'abundance') {
+        const firstCol = current.preview.columns[0];
+        return firstCol ? new Set<string>([firstCol]) : new Set<string>();
+      } else {
+        return new Set<string>(current.preview.columns);
+      }
+    } else {
+      return new Set<string>(columns.filter(c => c.category === 'metadata').map(c => c.name));
+    }
+  }, [isIngestion, current, activeTab, columns]);
 
-  const handleTabChange = (tab: 'before' | 'after') => {
+  const handleTabChange = (tab: 'before' | 'after' | 'abundance' | 'metadata') => {
     setActiveTab(tab);
     setColOffset(0);
   };
+
+  const isLoading = internalLoading;
+  const isError = internalError;
 
   return (
     <Modal
@@ -77,29 +238,33 @@ export function PreviewModal({ open, onClose, dataId, steps, columns = [] }: Pro
       <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-4 shrink-0">
         <div>
           <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2">
-            <Eye size={16} className="text-cyan-400" /> Preprocessing Table Preview
+            <Eye size={16} className="text-cyan-400" /> {isIngestion ? 'Data Ingestion Preview' : 'Preprocessing Table Preview'}
           </h3>
           <p className="text-xs text-slate-500">
-            Before &amp; after view of your dataset. Click section legends below to jump directly to those columns.
+            {isIngestion
+              ? 'Preview your uploaded abundance and metadata tables.'
+              : 'Before & after view of your dataset. Click section legends below to jump directly to those columns.'}
           </p>
         </div>
         <Button variant="ghost" size="sm" onClick={onClose} className="cursor-pointer">Close</Button>
       </div>
 
       {/* Body */}
-      {loading ? (
+      {isLoading ? (
         <div className="flex-1 flex flex-col items-center justify-center py-20 gap-3">
           <div className="w-8 h-8 rounded-full border-2 border-t-cyan-500 border-r-transparent border-b-cyan-500 border-l-transparent animate-spin" />
           <p className="text-xs text-slate-400">Processing table slice...</p>
         </div>
-      ) : error ? (
+      ) : isError ? (
         <div className="flex-1 flex flex-col items-center justify-center py-20 text-rose-400 gap-2">
           <AlertCircle size={24} />
-          <p className="text-xs font-semibold">{error}</p>
+          <p className="text-xs font-semibold">{isError}</p>
         </div>
-      ) : previewData ? (
+      ) : current ? (
         <PreviewContent
-          previewData={previewData}
+          isIngestion={isIngestion}
+          previewDataPreprocessing={preprocessingData}
+          previewDataIngestion={ingestionPreviewData ?? null}
           activeTab={activeTab}
           onTabChange={handleTabChange}
           colOffset={colOffset}
@@ -108,31 +273,50 @@ export function PreviewModal({ open, onClose, dataId, steps, columns = [] }: Pro
           totalCols={totalCols}
           metaColNames={metaColNames}
           current={current}
+          isAbundanceTransposed={isTransposed}
+          isMetadataTransposed={isMetadataTransposed}
+          onChangeAbundanceTransposed={onChangeAbundanceTransposed}
+          onChangeMetadataTransposed={onChangeMetadataTransposed}
         />
       ) : null}
     </Modal>
   );
 }
 
-// ─── PreviewContent ────────────────────────────────────────────────────────────
-
 interface PreviewContentProps {
-  previewData: PreprocessingPreviewResponse;
-  activeTab: 'before' | 'after';
-  onTabChange: (tab: 'before' | 'after') => void;
+  isIngestion: boolean;
+  previewDataPreprocessing: PreprocessingPreviewResponse | null;
+  previewDataIngestion: IngestionPreviewResponse | null;
+  activeTab: 'before' | 'after' | 'abundance' | 'metadata';
+  onTabChange: (tab: 'before' | 'after' | 'abundance' | 'metadata') => void;
   colOffset: number;
   setColOffset: (offset: number) => void;
   visibleColumns: string[];
   totalCols: number;
   metaColNames: Set<string>;
-  current: PreprocessingPreviewResponse['before'] | null;
+  current: any;
+  isAbundanceTransposed?: boolean;
+  isMetadataTransposed?: boolean;
+  onChangeAbundanceTransposed?: (val: boolean) => void;
+  onChangeMetadataTransposed?: (val: boolean) => void;
 }
 
 function PreviewContent({
-  previewData, activeTab, onTabChange,
-  colOffset, setColOffset,
+  isIngestion,
+  previewDataPreprocessing,
+  previewDataIngestion,
+  activeTab,
+  onTabChange,
+  colOffset,
+  setColOffset,
   visibleColumns,
-  totalCols, metaColNames, current
+  totalCols,
+  metaColNames,
+  current,
+  isAbundanceTransposed,
+  isMetadataTransposed,
+  onChangeAbundanceTransposed,
+  onChangeMetadataTransposed,
 }: PreviewContentProps) {
   const [renderedRowsCount, setRenderedRowsCount] = useState(10);
   const tableContainerRef = useRef<HTMLDivElement>(null);
@@ -158,54 +342,101 @@ function PreviewContent({
   };
 
   // Find where the first abundance column appears in visible columns
-  const firstAbundIdx = visibleColumns.findIndex(c => !metaColNames.has(c));
+  const firstAbundIdx = visibleColumns.findIndex((c: string) => !metaColNames.has(c));
 
   // Counts of each type
-  const allColumns = current ? current.preview.columns : [];
-  const metadataCount = allColumns.filter(c => metaColNames.has(c)).length;
-  const abundanceCount = allColumns.filter(c => !metaColNames.has(c)).length;
+  const allColumns = current ? (current.preview.columns as string[]) : [];
+  const metadataCount = allColumns.filter((c: string) => metaColNames.has(c)).length;
+  const abundanceCount = allColumns.filter((c: string) => !metaColNames.has(c)).length;
 
   // Jump handlers
   const jumpToMetadata = () => {
-    const idx = allColumns.findIndex(c => metaColNames.has(c));
+    const idx = allColumns.findIndex((c: string) => metaColNames.has(c));
     if (idx !== -1) {
       setColOffset(idx);
     }
   };
 
   const jumpToAbundance = () => {
-    const idx = allColumns.findIndex(c => !metaColNames.has(c));
+    const idx = allColumns.findIndex((c: string) => !metaColNames.has(c));
     if (idx !== -1) {
       setColOffset(idx);
     }
   };
 
   // Determine what is currently visible in the viewport
-  const showingMeta = visibleColumns.some(c => metaColNames.has(c));
-  const showingAbund = visibleColumns.some(c => !metaColNames.has(c));
+  const showingMeta = visibleColumns.some((c: string) => metaColNames.has(c));
+  const showingAbund = visibleColumns.some((c: string) => !metaColNames.has(c));
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       {/* Tabs & Legend & Controls */}
       <div className="flex flex-col md:flex-row md:items-center justify-between border-b border-slate-800 mb-3 pb-2 gap-3 shrink-0">
-        {/* Before / After tabs */}
+        {/* Tab buttons */}
         <div className="flex items-center gap-1">
-          {(['before', 'after'] as const).map(tab => (
-            <button
-              key={tab}
-              onClick={() => onTabChange(tab)}
-              className={cn(
-                'px-4 py-2 text-xs font-semibold border-b-2 transition-all cursor-pointer',
-                activeTab === tab
-                  ? 'border-cyan-500 text-cyan-400'
-                  : 'border-transparent text-slate-500 hover:text-slate-300'
+          {isIngestion ? (
+            <>
+              <button
+                onClick={() => onTabChange('abundance')}
+                className={cn(
+                  'px-4 py-2 text-xs font-semibold border-b-2 transition-all cursor-pointer',
+                  activeTab === 'abundance'
+                    ? 'border-cyan-500 text-cyan-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-300'
+                )}
+              >
+                Abundance Table {previewDataIngestion?.abundance ? `(${previewDataIngestion.abundance.shape.rows} × ${previewDataIngestion.abundance.shape.cols})` : ''}
+              </button>
+              {previewDataIngestion?.metadata && (
+                <button
+                  onClick={() => onTabChange('metadata')}
+                  className={cn(
+                    'px-4 py-2 text-xs font-semibold border-b-2 transition-all cursor-pointer',
+                    activeTab === 'metadata'
+                      ? 'border-cyan-500 text-cyan-400'
+                      : 'border-transparent text-slate-500 hover:text-slate-300'
+                  )}
+                >
+                  Metadata Table {`(${previewDataIngestion.metadata.shape.rows} × ${previewDataIngestion.metadata.shape.cols})`}
+                </button>
               )}
-            >
-              {tab === 'before'
-                ? `Original (${previewData.before.shape.rows} × ${previewData.before.shape.cols})`
-                : `Preprocessed (${previewData.after.shape.rows} × ${previewData.after.shape.cols})`}
-            </button>
-          ))}
+            </>
+          ) : (
+            (['before', 'after'] as const).map(tab => (
+              <button
+                key={tab}
+                onClick={() => onTabChange(tab)}
+                className={cn(
+                  'px-4 py-2 text-xs font-semibold border-b-2 transition-all cursor-pointer',
+                  activeTab === tab
+                    ? 'border-cyan-500 text-cyan-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-300'
+                )}
+              >
+                {tab === 'before'
+                  ? `Original (${previewDataPreprocessing?.before.shape.rows} × ${previewDataPreprocessing?.before.shape.cols})`
+                  : `Preprocessed (${previewDataPreprocessing?.after.shape.rows} × ${previewDataPreprocessing?.after.shape.cols})`}
+              </button>
+            ))
+          )}
+
+          {/* Transpose Toggle Switch if Ingestion */}
+          {isIngestion && (
+            <div className="ml-4 flex items-center">
+              {activeTab === 'abundance' && onChangeAbundanceTransposed && (
+                <TransposeToggle
+                  value={!!isAbundanceTransposed}
+                  onChange={onChangeAbundanceTransposed}
+                />
+              )}
+              {activeTab === 'metadata' && onChangeMetadataTransposed && (
+                <TransposeToggle
+                  value={!!isMetadataTransposed}
+                  onChange={onChangeMetadataTransposed}
+                />
+              )}
+            </div>
+          )}
         </div>
 
         {/* Legend buttons to jump directly to metadata/abundance columns */}
@@ -284,7 +515,7 @@ function PreviewContent({
               </tr>
             </thead>
             <tbody>
-              {visibleRows.map((row, idx) => (
+              {visibleRows.map((row: any, idx: number) => (
                 <tr key={idx} className="border-b border-slate-800/60 hover:bg-slate-800/20">
                   <td className="p-3 text-slate-500 font-semibold border-r border-slate-800 bg-slate-900/10">
                     {idx + 1}
@@ -377,3 +608,4 @@ function PaginationControl({ label, offset, total, perPage, onChangeOffset }: {
     </div>
   );
 }
+
