@@ -35,8 +35,12 @@ class DatasetItem(BaseModel):
     is_time_series: bool
     is_public: bool
     abundance_type: str
-    is_transposed: bool
-    is_metadata_transposed: bool
+    abundance_join_col: str | None = None
+    metadata_join_col: str | None = None
+    abundance_prefix_add: str | None = None
+    abundance_prefix_del: str | None = None
+    abundance_suffix_add: str | None = None
+    abundance_suffix_del: str | None = None
     sample_id_header: str | None
     patient_id_header: str | None
 
@@ -50,8 +54,13 @@ class DatasetSummary(BaseModel):
     is_time_series: bool
     is_public: bool
     abundance_type: str
-    is_transposed: bool
-    is_metadata_transposed: bool
+    abundance_join_col: str | None = None
+    metadata_join_col: str | None = None
+    abundance_prefix_add: str | None = None
+    abundance_prefix_del: str | None = None
+    abundance_suffix_add: str | None = None
+    abundance_suffix_del: str | None = None
+
 
 
 class DatasetListResponse(BaseModel):
