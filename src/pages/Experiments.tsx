@@ -175,6 +175,9 @@ export function Experiments() {
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
+  const [chatMaximized, setChatMaximized] = useState(false);
+  const chatMessagesHeight = 'max-h-[250px]';
+  const chatTextareaRows = 3;
   const [chatWidth, setChatWidth] = useState(380);
   const [resizingChat, setResizingChat] = useState(false);
   const [assistantPos, setAssistantPos] = useState(() => {
@@ -646,7 +649,7 @@ export function Experiments() {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => navigate('/copilot')}
+                      onClick={() => setChatMaximized(true)}
                       className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-200 hover:bg-slate-800/70 transition-colors"
                       aria-label="Open full assistant view"
                     >
@@ -756,7 +759,7 @@ export function Experiments() {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setChatOpen(false)}
+                      onClick={() => setChatMaximized(false)}
                       className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-200 hover:bg-slate-800/70 transition-colors"
                       aria-label="Close assistant panel"
                     >
