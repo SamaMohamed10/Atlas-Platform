@@ -336,7 +336,7 @@ def _apply_preprocessing(
 
 _SUPERVISED = {"logistic_regression", "random_forest", "svm", "neural_network"}
 _UNSUPERVISED = {"kmeans", "dbscan", "hierarchical", "pca", "umap", "autoencoder"}
-_SELF_SUP = {"simclr", "byol", "mae", "ts2vec", "cpc"}
+_SELF_SUP = {"simclr", "byol", "mae", "ts2vec", "cpc", "tstcc", "cdcc"}
 _STATISTICAL = {"ancom_bc2", "alpha_diversity", "beta_diversity", "spiec_easi"}
 
 
@@ -523,7 +523,7 @@ def _run_supervised(
     df = pd.read_csv(tmp_path)
 
     # --- Resolve target column ---
-    resolved = _resolve_target(df, target_column)
+    resolved = _resolve_target(df, target_column or hp.get("target_column"))
 
     if not resolved:
         logger.warning(
@@ -656,6 +656,23 @@ def _run_self_supervised(
     hp: dict[str, Any],
     full_df: pd.DataFrame,
 ) -> tuple[dict[str, Any], str]:
+    from app.services.self_supervised_models import run_self_supervised_training
+
+    params = dict(hp)
+    if "pretrain_epochs" in params and "n_epochs" not in params:
+        params["n_epochs"] = params.pop("pretrain_epochs")
+    if "temperature" in params:
+        try:
+            temperature = float(params["temperature"])
+            params["temperature"] = temperature / 100.0 if temperature > 5 else temperature
+        except (TypeError, ValueError):
+            params.pop("temperature", None)
+
+    result = run_self_supervised_training(model_type, tmp_path, params or None)
+    metrics = dict(result.metrics)
+    metrics["model_used"] = model_type
+    return metrics, "self_supervised"
+
     """
     Each SSL method gets a genuinely different implementation so results differ:
 

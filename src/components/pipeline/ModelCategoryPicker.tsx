@@ -6,17 +6,33 @@ import { Badge } from '../ui/Badge';
 import { cn } from '../../utils/cn';
 import { MODEL_CATEGORIES, type ModelCategoryConfig } from './modelConfig';
 import { colorMap } from '../../types';
+import { SearchableColumnSelect } from './SearchableColumnSelect';
+import type { DatasetColumn } from '../../services/api';
 
 interface Props {
   selectedCategoryId: ModelCategoryConfig['id'];
   setSelectedCategoryId: (id: ModelCategoryConfig['id']) => void;
   paramValues: Record<string, number | string | boolean>;
   setParam: (key: string, value: number | string | boolean) => void;
+  columns: DatasetColumn[];
+  columnsLoading?: boolean;
+  targetColumn: string;
+  setTargetColumn: (value: string) => void;
 }
 
-export function ModelCategoryPicker({ selectedCategoryId, setSelectedCategoryId, paramValues, setParam }: Props) {
+export function ModelCategoryPicker({
+  selectedCategoryId,
+  setSelectedCategoryId,
+  paramValues,
+  setParam,
+  columns,
+  columnsLoading,
+  targetColumn,
+  setTargetColumn,
+}: Props) {
   const activeCategory = MODEL_CATEGORIES.find(m => m.id === selectedCategoryId) ?? MODEL_CATEGORIES[0];
   const mc = colorMap[activeCategory.color];
+  const targetColumns = columns.filter(c => c.category === 'metadata' || c.type === 'string');
 
   return (
     <div>
@@ -53,6 +69,22 @@ export function ModelCategoryPicker({ selectedCategoryId, setSelectedCategoryId,
           <p className="text-sm font-semibold text-slate-200">Configure — {activeCategory.label}</p>
         </div>
         <div className="p-5 space-y-5">
+          {activeCategory.id === 'supervised' && (
+            <div>
+              <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2 block">Target Column</label>
+              <SearchableColumnSelect
+                value={targetColumn}
+                onChange={setTargetColumn}
+                columns={targetColumns}
+                isLoading={columnsLoading}
+                placeholder="Choose label column..."
+              />
+              <p className="mt-2 text-[11px] text-slate-500">
+                Pick the metadata label to predict, for example IR_IS_classification.
+              </p>
+            </div>
+          )}
+
           {activeCategory.params.map(param => {
             if (param.type === 'select' && param.options) {
               return (

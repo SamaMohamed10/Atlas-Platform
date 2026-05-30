@@ -131,6 +131,7 @@ export function Pipeline() {
 
   // Model state
   const [selectedCategoryId, setSelectedCategoryId] = useState<ModelCategoryConfig['id']>('unsupervised');
+  const [targetColumn, setTargetColumn] = useState('');
   const [paramValues, setParamValues] = useState<Record<string, number | string | boolean>>(() => {
     const d: Record<string, number | string | boolean> = {};
     MODEL_CATEGORIES.forEach(m => m.params.forEach(p => { d[p.key] = p.default; }));
@@ -149,8 +150,21 @@ export function Pipeline() {
     activeCategory.params.forEach(p => { if (p.type !== 'select') hp[p.key] = paramValues[p.key]; });
     hp['n_clusters'] = paramValues['n_clusters'] ?? 5;
     hp['n_components'] = paramValues['n_components'] ?? 10;
+    if (selectedCategoryId === 'supervised' && targetColumn) hp['target_column'] = targetColumn;
     return hp;
   };
+
+  useEffect(() => {
+    if (targetColumn && !columns.some(c => c.name === targetColumn)) {
+      setTargetColumn('');
+      return;
+    }
+    if (!targetColumn) {
+      const preferred = ['IR_IS_classification', 'Disease', 'Group', 'Condition', 'Treatment', 'Status', 'Class', 'Label']
+        .find(name => columns.some(c => c.name === name));
+      if (preferred) setTargetColumn(preferred);
+    }
+  }, [columns, targetColumn]);
 
   // Modals & toasts
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -252,8 +266,9 @@ export function Pipeline() {
           preprocessing_steps: steps.filter(s => s.enabled),
           model_category: selectedCategoryId,
           model_type: resolveModelType(),
-            hyperparameters: resolveHyperparams(),
-            is_public: modalIsPublic,
+          hyperparameters: resolveHyperparams(),
+          target_column: selectedCategoryId === 'supervised' ? targetColumn : undefined,
+          is_public: modalIsPublic,
         });
         setUsedNames(prev => [...prev, experimentName]);
         setModalOpen(false);
@@ -269,6 +284,7 @@ export function Pipeline() {
           model_category: selectedCategoryId,
           model_type: resolveModelType(),
           hyperparameters: resolveHyperparams(),
+          target_column: selectedCategoryId === 'supervised' ? targetColumn : null,
           is_public: modalIsPublic,
         });
 
@@ -309,6 +325,7 @@ export function Pipeline() {
             <Button variant="primary" size="sm" icon={<Play size={13} />} loading={actionBusy}
               onClick={() => {
                 if (totalErrorsCount > 0) { addToast(`Cannot start: pipeline has ${totalErrorsCount} error(s).`, 'error'); return; }
+                if (selectedCategoryId === 'supervised' && !targetColumn) { addToast('Choose a target column for supervised training.', 'error'); return; }
                 openRunModal();
               }}>
               {actionBusy ? 'Running…' : 'Start Experiment'}
@@ -393,6 +410,10 @@ export function Pipeline() {
           setSelectedCategoryId={setSelectedCategoryId}
           paramValues={paramValues}
           setParam={(key, val) => setParamValues(prev => ({ ...prev, [key]: val }))}
+          columns={columns}
+          columnsLoading={columnsLoading}
+          targetColumn={targetColumn}
+          setTargetColumn={setTargetColumn}
         />
       </div>
 
