@@ -17,6 +17,7 @@ import { useAuthStore } from '../store/authStore';
 import { uploadDataset, fetchDatasets, deleteDataset } from '../services/api';
 import type { IngestionResponse, DatasetItem } from '../services/api';
 import { setActiveDataset, setState, getState } from '../store/appStore';
+import { PreviewModal, TransposeToggle } from '../components/pipeline/PreviewModal';
 
 const ingestionSteps = [
   { id: 'upload', label: 'Upload Files' },
@@ -142,6 +143,7 @@ export function DataIngestion() {
   const [isTimeSeries, setIsTimeSeries] = useState(false);
   const [abundanceType, setAbundanceType] = useState<'relative' | 'absolute'>('relative');
   const [isTransposed, setIsTransposed] = useState(false);
+  const [isMetadataTransposed, setIsMetadataTransposed] = useState(false);
   const [isPublic, setIsPublic] = useState(false);
   const [savedToDatabase, setSavedToDatabase] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -157,6 +159,8 @@ export function DataIngestion() {
   const [confirmAction, setConfirmAction] = useState<(() => void | Promise<void>) | null>(null);
   const [confirmDanger, setConfirmDanger] = useState(false);
   const [confirmLabel, setConfirmLabel] = useState('Confirm');
+
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   const showConfirm = (title: string, desc: string, action: () => void | Promise<void>, danger = false, label = 'Confirm') => {
     setConfirmTitle(title);
@@ -235,6 +239,10 @@ export function DataIngestion() {
         setSampleIdColumn('');
         setPatientIdColumn('');
         setColumnParseError(null);
+        setIsMetadataTransposed(false);
+      }
+      if (type === 'abundance') {
+        setIsTransposed(false);
       }
     }, false, 'Remove');
   };
@@ -258,6 +266,7 @@ export function DataIngestion() {
       form.append('is_time_series', String(isTimeSeries));
       form.append('abundance_type', abundanceType);
       form.append('is_transposed', String(isTransposed));
+      form.append('is_metadata_transposed', String(isMetadataTransposed));
       form.append('is_public', String(isPublic));
 
       const result = await uploadDataset(form);
@@ -388,23 +397,28 @@ export function DataIngestion() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               {/* Abundance file */}
               {abundanceFile ? (
-                <Card className="p-5 border-emerald-500/20">
-                  <div className="flex items-start justify-between mb-3">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center">
-                        <CheckCircle size={20} className="text-emerald-400" />
+                <div className="space-y-2">
+                  <Card className="p-5 border-emerald-500/20">
+                    <div className="flex items-start justify-between mb-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center">
+                          <CheckCircle size={20} className="text-emerald-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-200 truncate max-w-[160px]">{abundanceFile.name}</p>
+                          <p className="text-xs text-slate-500">{(abundanceFile.size / 1024).toFixed(1)} KB</p>
+                        </div>
                       </div>
-                      <div>
-                        <p className="text-sm font-semibold text-slate-200 truncate max-w-[160px]">{abundanceFile.name}</p>
-                        <p className="text-xs text-slate-500">{(abundanceFile.size / 1024).toFixed(1)} KB</p>
-                      </div>
+                      <button onClick={() => removeFile('abundance')} className="text-slate-600 hover:text-rose-400 transition-colors">
+                        <Trash2 size={15} />
+                      </button>
                     </div>
-                    <button onClick={() => removeFile('abundance')} className="text-slate-600 hover:text-rose-400 transition-colors">
-                      <Trash2 size={15} />
-                    </button>
+                    <Badge variant="emerald">Abundance Table</Badge>
+                  </Card>
+                  <div className="flex items-center justify-between px-3 bg-slate-900/30 py-2.5 rounded-xl border border-slate-800/60">
+                    <TransposeToggle value={isTransposed} onChange={setIsTransposed} className="w-full justify-between" />
                   </div>
-                  <Badge variant="emerald">Abundance Table</Badge>
-                </Card>
+                </div>
               ) : (
                 <DropZone type="abundance" label="Abundance Table" onDrop={addFile} />
               )}
@@ -467,29 +481,43 @@ export function DataIngestion() {
 
               {/* Metadata file */}
               {metadataFile ? (
-                <Card className="p-5 border-blue-500/20">
-                  <div className="flex items-start justify-between mb-3">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-blue-500/10 flex items-center justify-center">
-                        <CheckCircle size={20} className="text-blue-400" />
+                <div className="space-y-2">
+                  <Card className="p-5 border-blue-500/20">
+                    <div className="flex items-start justify-between mb-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-blue-500/10 flex items-center justify-center">
+                          <CheckCircle size={20} className="text-blue-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-200 truncate max-w-[160px]">{metadataFile.name}</p>
+                          <p className="text-xs text-slate-500">{(metadataFile.size / 1024).toFixed(1)} KB</p>
+                        </div>
                       </div>
-                      <div>
-                        <p className="text-sm font-semibold text-slate-200 truncate max-w-[160px]">{metadataFile.name}</p>
-                        <p className="text-xs text-slate-500">{(metadataFile.size / 1024).toFixed(1)} KB</p>
-                      </div>
+                      <button onClick={() => removeFile('metadata')} className="text-slate-600 hover:text-rose-400 transition-colors">
+                        <Trash2 size={15} />
+                      </button>
                     </div>
-                    <button onClick={() => removeFile('metadata')} className="text-slate-600 hover:text-rose-400 transition-colors">
-                      <Trash2 size={15} />
-                    </button>
+                    <Badge variant="blue">Metadata File</Badge>
+                  </Card>
+                  <div className="flex items-center justify-between px-3 bg-slate-900/30 py-2.5 rounded-xl border border-slate-800/60">
+                    <TransposeToggle value={isMetadataTransposed} onChange={setIsMetadataTransposed} className="w-full justify-between" />
                   </div>
-                  <Badge variant="blue">Metadata File</Badge>
-                </Card>
+                </div>
               ) : (
                 <DropZone type="metadata" label="Sample Metadata (Optional)" onDrop={addFile} />
               )}
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-3">
+              {abundanceFile && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPreviewOpen(true)}
+                >
+                  Preview Data
+                </Button>
+              )}
               <Button
                 variant="primary"
                 size="sm"
@@ -677,47 +705,8 @@ export function DataIngestion() {
                       </button>
                     </div>
                   </div>
-
-                  <div>
-                    <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">Orientation</p>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <button
-                        onClick={() => setIsTransposed(false)}
-                        className={cn(
-                          'text-left p-3 rounded-2xl border transition-all duration-200 min-h-[118px] flex flex-col justify-between',
-                          !isTransposed
-                            ? 'border-emerald-500/40 bg-emerald-500/10 ring-1 ring-emerald-500/20'
-                            : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
-                        )}
-                      >
-                        <div className="w-9 h-9 rounded-xl bg-emerald-500/10 flex items-center justify-center mb-2">
-                          <Layers size={18} className="text-emerald-400" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-semibold text-slate-200">No transpose</p>
-                          <p className="text-xs text-slate-500 mt-0.5">Keep the table in its current orientation.</p>
-                        </div>
-                      </button>
-                      <button
-                        onClick={() => setIsTransposed(true)}
-                        className={cn(
-                          'text-left p-3 rounded-2xl border transition-all duration-200 min-h-[118px] flex flex-col justify-between',
-                          isTransposed
-                            ? 'border-amber-500/40 bg-amber-500/10 ring-1 ring-amber-500/20'
-                            : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
-                        )}
-                      >
-                        <div className="w-9 h-9 rounded-xl bg-amber-500/10 flex items-center justify-center mb-2">
-                          <Layers size={18} className="text-amber-400" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-semibold text-slate-200">Transpose</p>
-                          <p className="text-xs text-slate-500 mt-0.5">Swap rows and columns before saving.</p>
-                        </div>
-                      </button>
-                    </div>
-
-                    <p className="mt-3 mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">Access</p>
+                  <div className="mt-4">
+                    <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">Access</p>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <button
                         onClick={() => setIsPublic(false)}
@@ -805,7 +794,8 @@ export function DataIngestion() {
                     { label: 'Column conflict', detail: sampleIdColumn !== patientIdColumn ? 'No conflict' : 'Conflict!', ok: sampleIdColumn !== patientIdColumn },
                     { label: 'Dataset Options', detail: isTimeSeries ? 'Time series' : 'Cross-sectional', ok: true },
                     { label: 'Abundance type', detail: abundanceType === 'relative' ? 'Relative abundances' : 'Absolute abundances', ok: true },
-                    { label: 'Transpose', detail: isTransposed ? 'Transpose before save' : 'No transpose', ok: true },
+                    { label: 'Abundance Transpose', detail: isTransposed ? 'Transpose' : 'No transpose', ok: true },
+                    { label: 'Metadata Transpose', detail: isMetadataTransposed ? 'Transpose' : 'No transpose', ok: true },
                     { label: 'Visibility', detail: isPublic ? 'Public' : 'Private', ok: true },
                   ].map(check => (
                     <div key={check.label} className="flex items-start gap-3 p-3 bg-slate-900/40 rounded-xl">
@@ -839,19 +829,30 @@ export function DataIngestion() {
 
             <div className="flex items-center justify-between">
               <Button variant="ghost" size="sm" onClick={() => setCurrentStep(2)}>← Back</Button>
-              <Button
-                variant="primary"
-                size="md"
-                icon={<ArrowRight size={14} />}
-                loading={uploading}
-                disabled={uploading || !abundanceFile}
-                onClick={async () => {
-                  const ok = savedToDatabase || await handleUpload();
-                  if (ok) navigate('/pipeline');
-                }}
-              >
-                Proceed to Pipeline
-              </Button>
+              <div className="flex items-center gap-3">
+                {abundanceFile && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setPreviewOpen(true)}
+                  >
+                    Preview Data
+                  </Button>
+                )}
+                <Button
+                  variant="primary"
+                  size="md"
+                  icon={<ArrowRight size={14} />}
+                  loading={uploading}
+                  disabled={uploading || !abundanceFile}
+                  onClick={async () => {
+                    const ok = savedToDatabase || await handleUpload();
+                    if (ok) navigate('/pipeline');
+                  }}
+                >
+                  Proceed to Pipeline
+                </Button>
+              </div>
             </div>
           </div>
         )}
@@ -868,6 +869,16 @@ export function DataIngestion() {
           const res = confirmAction();
           Promise.resolve(res).finally(() => setConfirmOpen(false));
         }}
+      />
+      <PreviewModal
+        open={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        abundanceFile={abundanceFile?.file}
+        metadataFile={metadataFile?.file}
+        isAbundanceTransposed={isTransposed}
+        isMetadataTransposed={isMetadataTransposed}
+        onChangeAbundanceTransposed={setIsTransposed}
+        onChangeMetadataTransposed={setIsMetadataTransposed}
       />
     </PageLayout>
   );

@@ -36,6 +36,7 @@ class DatasetItem(BaseModel):
     is_public: bool
     abundance_type: str
     is_transposed: bool
+    is_metadata_transposed: bool
     sample_id_header: str | None
     patient_id_header: str | None
 
@@ -50,6 +51,7 @@ class DatasetSummary(BaseModel):
     is_public: bool
     abundance_type: str
     is_transposed: bool
+    is_metadata_transposed: bool
 
 
 class DatasetListResponse(BaseModel):

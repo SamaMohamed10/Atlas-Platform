@@ -41,10 +41,18 @@ async def run_experiment_pipeline(
 ) -> tuple[dict[str, Any], str]:
     # 1. Load abundance
     abund_df = _load_dataframe(data_record)
+    if getattr(data_record, "is_transposed", False):
+        first_col = abund_df.columns[0]
+        abund_df = abund_df.set_index(first_col).T.reset_index()
+        abund_df = abund_df.rename(columns={"index": first_col})
     logger.info("Loaded abundance: %d rows × %d cols", *abund_df.shape)
 
     # 2. Join metadata (derives SubjectID from SampleID if needed)
     meta_df = _load_metadata(data_record)
+    if meta_df is not None and getattr(data_record, "is_metadata_transposed", False):
+        first_col = meta_df.columns[0]
+        meta_df = meta_df.set_index(first_col).T.reset_index()
+        meta_df = meta_df.rename(columns={"index": first_col})
     if meta_df is not None:
         abund_df = _join_metadata(abund_df, meta_df)
         logger.info("After metadata join: %d rows × %d cols", *abund_df.shape)
