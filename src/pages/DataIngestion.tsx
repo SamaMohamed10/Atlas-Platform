@@ -620,11 +620,19 @@ export function DataIngestion() {
                 const ok = savedToDatabase || await handleUpload();
                 if (ok) navigate('/pipeline');
               } else {
-                setCurrentStep(s => s + 1);
+                if (currentStep === 0 && !metadataFile) {
+                  setCurrentStep(2);
+                } else {
+                  setCurrentStep(s => s + 1);
+                }
               }
             }}
           >
-            {currentStep === 3 ? 'Proceed to Pipeline' : 'Continue'}
+            {currentStep === 3
+              ? 'Proceed to Pipeline'
+              : (currentStep === 0 && !metadataFile)
+                ? 'Dataset Options'
+                : 'Continue'}
           </Button>
         </div>
       }
@@ -632,7 +640,11 @@ export function DataIngestion() {
       <div className="max-w-5xl mx-auto space-y-6">
 
         <div className="flex justify-center">
-          <StepIndicator steps={ingestionSteps} currentStep={currentStep} />
+          <StepIndicator
+            steps={ingestionSteps}
+            currentStep={currentStep}
+            skippedSteps={!metadataFile ? ['columns'] : []}
+          />
         </div>
 
         {/* ── Step 0: Upload ──────────────────────────────────────────────── */}
@@ -826,9 +838,9 @@ export function DataIngestion() {
                 size="sm"
                 icon={<ChevronRight size={14} />}
                 disabled={!abundanceFile}
-                onClick={() => setCurrentStep(1)}
+                onClick={() => setCurrentStep(metadataFile ? 1 : 2)}
               >
-                Column Mapping
+                {metadataFile ? 'Column Mapping' : 'Dataset Options'}
               </Button>
             </div>
           </div>
@@ -1171,7 +1183,7 @@ export function DataIngestion() {
               </CardBody>
             </Card>
             <div className="flex items-center justify-between">
-              <Button variant="ghost" size="sm" onClick={() => setCurrentStep(1)}>← Back</Button>
+              <Button variant="ghost" size="sm" onClick={() => setCurrentStep(metadataFile ? 1 : 0)}>← Back</Button>
               <Button variant="primary" size="sm" icon={<ChevronRight size={14} />} disabled={!mappingReady} onClick={() => setCurrentStep(3)}>
                 Validate Dataset
               </Button>
