@@ -2,12 +2,12 @@ import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Sidebar } from './components/layout/Sidebar';
 import { LayoutProvider, useLayout } from './components/layout/LayoutContext';
-import { Dashboard } from './pages/Dashboard';
+import { Home } from './pages/Home.tsx';
 import { DataIngestion } from './pages/DataIngestion';
 import { Pipeline } from './pages/Pipeline';
 import { Evaluation } from './pages/Evaluation';
 import { Experiments } from './pages/Experiments';
-import { Settings } from './pages/Settings';
+import { Copilot } from './pages/Copilot.tsx';
 import { SignIn } from './pages/SignIn';
 import { SignUp } from './pages/SignUp';
 import { getAccessTokenExpiryMs, refreshAuthSession, useAuthStore } from './store/authStore';
@@ -32,15 +32,15 @@ function AppShellBody() {
         sidebarOpen ? 'lg:ml-64' : 'lg:ml-0'
       )}>
         <Routes>
-          <Route path="/"            element={<Dashboard />} />
+          <Route path="/"            element={<Navigate to="/home" replace />} />
+          <Route path="/home"        element={<Home />} />
           <Route path="/ingest"      element={<DataIngestion />} />
           <Route path="/pipeline"    element={<Pipeline />} />
           {/* /models now goes to Pipeline — model selection is embedded there */}
           <Route path="/models"      element={<Navigate to="/pipeline" replace />} />
           <Route path="/evaluation"  element={<Evaluation />} />
           <Route path="/experiments" element={<Experiments />} />
-          <Route path="/settings"    element={<Settings />} />
-          <Route path="/docs"        element={<Navigate to="/settings" replace />} />
+          <Route path="/copilot"     element={<Copilot />} />
           <Route path="*"            element={<Navigate to="/" replace />} />
         </Routes>
       </div>

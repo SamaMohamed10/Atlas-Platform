@@ -1,6 +1,6 @@
-import { Menu, Play } from 'lucide-react';
-import { Button } from '../ui/Button';
+import { Menu, Moon, Sun } from 'lucide-react';
 import { useLayout } from './LayoutContext';
+import { useAppStore } from '../../store/appStore';
 
 type Props = {
   title: string;
@@ -10,9 +10,11 @@ type Props = {
 
 export function TopBar({ title, subtitle, actions }: Props) {
   const { sidebarOpen, toggleSidebar } = useLayout();
+  const { state, setState } = useAppStore();
+  const darkMode = state.theme === 'dark';
 
   return (
-    <header className="h-16 flex items-center justify-between px-6 border-b border-[#1e2d45] bg-[#080c14]/80 backdrop-blur-sm sticky top-0 z-30">
+    <header className="h-16 flex items-center justify-between px-6 border-b border-border bg-bg-primary/80 backdrop-blur-sm sticky top-0 z-30">
       <div className="flex items-center gap-3">
         <button
           type="button"
@@ -29,12 +31,16 @@ export function TopBar({ title, subtitle, actions }: Props) {
       </div>
 
       <div className="flex items-center gap-3">
-        {/* Run button */}
-        {actions ?? (
-          <Button variant="primary" size="sm" icon={<Play size={13} />}>
-            Run Pipeline
-          </Button>
-        )}
+        <button
+          type="button"
+          onClick={() => setState({ theme: darkMode ? 'light' : 'dark' })}
+          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-800 text-xs text-slate-500 hover:text-slate-200 hover:bg-slate-800/60 transition-colors"
+          aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+        >
+          {darkMode ? <Sun size={13} /> : <Moon size={13} />}
+          {darkMode ? 'Light' : 'Dark'}
+        </button>
+        {actions}
       </div>
     </header>
   );
