@@ -66,6 +66,7 @@ async def upload_dataset(
     is_public: bool = Form(False),
     abundance_type: str = Form("relative"),
     is_transposed: bool = Form(False),
+    is_metadata_transposed: bool = Form(False),
     current_scientist: Scientist = Depends(get_current_scientist),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> IngestionResponse:
@@ -82,6 +83,21 @@ async def upload_dataset(
 
     # Read blobs
     data_bytes = await data_file.read()
+    if is_transposed:
+        import pandas as pd
+        abund_df = _parse_bytes_local(data_bytes, data_file.filename or "data.csv")
+        first_col = abund_df.columns[0]
+        abund_df = abund_df.set_index(first_col).T.reset_index()
+        abund_df = abund_df.rename(columns={"index": first_col})
+
+        out_buf = io.StringIO()
+        abund_df.to_csv(out_buf, index=False)
+        data_bytes = out_buf.getvalue().encode("utf-8")
+
+        orig_name = data_file.filename or "data.csv"
+        base, _ = os.path.splitext(orig_name)
+        data_file.filename = f"{base}_transposed.csv"
+
     data_info = _file_info(data_file.filename or "data", data_bytes)
 
     metadata_bytes: bytes | None = None
@@ -94,6 +110,21 @@ async def upload_dataset(
                 detail=f"Metadata file must be one of {sorted(_ALLOWED_METADATA_EXTS)}. Got '{meta_ext}'.",
             )
         metadata_bytes = await metadata_file.read()
+        if is_metadata_transposed:
+            import pandas as pd
+            meta_df = _parse_bytes_local(metadata_bytes, metadata_file.filename)
+            first_col = meta_df.columns[0]
+            meta_df = meta_df.set_index(first_col).T.reset_index()
+            meta_df = meta_df.rename(columns={"index": first_col})
+
+            out_buf = io.StringIO()
+            meta_df.to_csv(out_buf, index=False)
+            metadata_bytes = out_buf.getvalue().encode("utf-8")
+
+            orig_name = metadata_file.filename or "metadata.csv"
+            base, _ = os.path.splitext(orig_name)
+            metadata_file.filename = f"{base}_transposed.csv"
+
         metadata_info = _file_info(metadata_file.filename, metadata_bytes)
 
     # Count rows / columns
@@ -137,7 +168,8 @@ async def upload_dataset(
         is_time_series=is_time_series,
         is_public=is_public,
         abundance_type=abundance_type,
-        is_transposed=is_transposed,
+        is_transposed=False,  # Saved physically transposed, no double dynamic transposing needed
+        is_metadata_transposed=False,  # Saved physically transposed, no double dynamic transposing needed
     )
     await DataRepository(db_session).add(record)
 
@@ -146,6 +178,83 @@ async def upload_dataset(
         data_file=data_info,
         metadata_file=metadata_info,
     )
+
+
+@router.post("/preview")
+async def preview_dataset(
+    data_file: UploadFile = File(...),
+    metadata_file: UploadFile | None = File(None),
+    is_transposed: bool = Form(False),
+    is_metadata_transposed: bool = Form(False),
+    current_scientist: Scientist = Depends(get_current_scientist),
+):
+    try:
+        import pandas as pd
+        import numpy as np
+
+        # Parse abundance file
+        data_bytes = await data_file.read()
+        abund_df = _parse_bytes_local(data_bytes, data_file.filename or "data.csv")
+        
+        # Apply transposition if requested
+        if is_transposed:
+            first_col = abund_df.columns[0]
+            abund_df = abund_df.set_index(first_col).T.reset_index()
+            abund_df = abund_df.rename(columns={"index": first_col})
+
+        abund_shape = {"rows": len(abund_df), "cols": len(abund_df.columns)}
+        abund_preview = _get_preview_local(abund_df)
+
+        meta_shape = None
+        meta_preview = None
+        if metadata_file and metadata_file.filename:
+            meta_bytes = await metadata_file.read()
+            meta_df = _parse_bytes_local(meta_bytes, metadata_file.filename)
+            
+            if is_metadata_transposed:
+                first_col = meta_df.columns[0]
+                meta_df = meta_df.set_index(first_col).T.reset_index()
+                meta_df = meta_df.rename(columns={"index": first_col})
+
+            meta_shape = {"rows": len(meta_df), "cols": len(meta_df.columns)}
+            meta_preview = _get_preview_local(meta_df)
+
+        return {
+            "abundance": {
+                "shape": abund_shape,
+                "preview": abund_preview
+            },
+            "metadata": {
+                "shape": meta_shape,
+                "preview": meta_preview
+            } if metadata_file and metadata_file.filename else None
+        }
+    except Exception as exc:
+        logger.exception("Ingestion preview failed")
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _parse_bytes_local(raw: bytes, name: str) -> pd.DataFrame:
+    import pandas as pd
+    n = name.lower()
+    if n.endswith(".xlsx"):
+        return pd.read_excel(io.BytesIO(raw))
+    if n.endswith((".tsv", ".txt")):
+        return pd.read_csv(io.BytesIO(raw), sep="\t")
+    try:
+        return pd.read_csv(io.BytesIO(raw))
+    except Exception:
+        return pd.read_csv(io.BytesIO(raw), sep="\t")
+
+
+def _get_preview_local(df_subset: pd.DataFrame) -> dict:
+    import numpy as np
+    cols = [str(c) for c in df_subset.columns]
+    df_head = df_subset.head(50).copy()
+    df_head = df_head.replace([np.inf, -np.inf], ["inf", "-inf"]).astype(object)
+    df_head = df_head.where(df_head.notnull(), None)
+    rows = df_head.to_dict(orient="records")
+    return {"columns": cols, "rows": rows}
 
 
 # ── List datasets ─────────────────────────────────────────────────────────────
@@ -170,6 +279,7 @@ async def get_datasets(
                 is_public=r.is_public,
                 abundance_type=r.abundance_type,
                 is_transposed=r.is_transposed,
+                is_metadata_transposed=r.is_metadata_transposed,
                 sample_id_header=r.sample_id_header,
                 patient_id_header=r.patient_id_header,
             )

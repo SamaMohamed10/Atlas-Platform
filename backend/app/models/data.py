@@ -42,5 +42,6 @@ class Data(Base):
     is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     abundance_type: Mapped[str] = mapped_column(String(16), nullable=False, default="relative")
     is_transposed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_metadata_transposed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     scientist: Mapped[Scientist] = relationship("Scientist", back_populates="data_records")
