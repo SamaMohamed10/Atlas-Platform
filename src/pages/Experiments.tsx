@@ -19,16 +19,17 @@ import {
   X,
 } from 'lucide-react';
 import { getState, loadExperiments, useAppStore } from '../store/appStore';
-import { chatAboutExperiment } from '../services/api';
-import type { ExperimentItem } from '../services/api';
+import { chatAboutExperiment, fetchPublicExperiments } from '../services/api';
+import type { ExperimentItem, PublicExperimentItem } from '../services/api';
+import { PublicExperimentsPanel, type ExperimentCard as PublicExperimentCard } from '../components/mlflow/PublicExperimentsPanel';
 import { cn } from '../utils/cn';
 
-type ExperimentVisibility = 'user' | 'public';
 type FilterStatus = 'all' | 'completed' | 'running' | 'failed';
+type ExperimentVisibility = 'user' | 'public';
 
 type MetricTile = { label: string; value: number | null };
 
-type ExperimentCard = {
+type UserExperimentCard = {
   id: string;
   name: string;
   model: string;
@@ -41,8 +42,9 @@ type ExperimentCard = {
   visibility: ExperimentVisibility;
   description: string;
   tags: string[];
-  templateLabel?: string;
 };
+
+type AttachableExperimentCard = UserExperimentCard | PublicExperimentCard;
 
 type ChatMessage = {
   id: string;
@@ -69,23 +71,55 @@ function fmtDuration(secs: number | null) {
 function metricTilesFromExperiment(exp: ExperimentItem): MetricTile[] {
   const metrics = exp.metrics;
   const extra = metrics.extra ?? {};
-  const tiles: MetricTile[] = [
-    { label: 'Accuracy', value: metrics.accuracy },
-    { label: 'F1', value: metrics.f1_weighted },
-    { label: 'ROC-AUC', value: metrics.roc_auc },
-    { label: 'ARI', value: metrics.ari },
-    { label: 'NMI', value: metrics.nmi },
-    { label: 'Silhouette', value: metrics.silhouette },
-    { label: 'Calinski', value: metrics.calinski_harabasz },
-    { label: 'Davies', value: metrics.davies_bouldin },
-  ];
+  const tiles: MetricTile[] = [];
+  const push = (label: string, value: number | null) => {
+    if (value != null && !Number.isNaN(Number(value))) {
+      tiles.push({ label, value });
+    }
+  };
 
-  const meanShannon = extra['mean_shannon'];
-  if (typeof meanShannon === 'number') {
-    tiles.push({ label: 'Shannon', value: meanShannon });
-  }
+  const modelCategory = exp.model_category.toLowerCase();
 
-  return tiles.filter(tile => tile.value != null).slice(0, 3);
+  const statisticalMetrics = [
+    ['Diff. Abundant Taxa', extra['n_significant_proxy']],
+    ['% Taxa Significant', extra['pct_significant']],
+    ['Total Taxa Tested', extra['n_taxa_tested']],
+    ['Mean Shannon', extra['mean_shannon']],
+    ['Mean Richness', extra['mean_richness']],
+    ['Mean Evenness', extra['mean_evenness']],
+  ] as const;
+
+  const clusteringMetrics = [
+    ['Silhouette', metrics.silhouette],
+    ['ARI', metrics.ari],
+    ['NMI', metrics.nmi],
+    ['Calinski', metrics.calinski_harabasz],
+    ['Davies', metrics.davies_bouldin],
+    ['Inertia', extra['inertia']],
+  ] as const;
+
+  const supervisedMetrics = [
+    ['Accuracy', metrics.accuracy],
+    ['F1', metrics.f1_weighted],
+    ['ROC-AUC', metrics.roc_auc],
+  ] as const;
+
+  const defaultMetrics = [
+    ...supervisedMetrics,
+    ...clusteringMetrics,
+    ...statisticalMetrics,
+  ] as const;
+
+  const source = modelCategory.includes('stat')
+    ? statisticalMetrics
+    : modelCategory.includes('cluster') || modelCategory.includes('unsuper')
+      ? clusteringMetrics
+      : supervisedMetrics.length > 0
+        ? supervisedMetrics
+        : defaultMetrics;
+
+  source.forEach(([label, value]) => push(label, value as number | null));
+  return tiles.slice(0, 3);
 }
 
 function StatusIcon({ status }: { status: ExperimentItem['status'] }) {
@@ -94,65 +128,28 @@ function StatusIcon({ status }: { status: ExperimentItem['status'] }) {
   return <AlertCircle size={16} className="text-rose-400" />;
 }
 
-const publicExperiments: ExperimentCard[] = [
-  {
-    id: 'pub-001',
-    name: 'IBD Cohort Preprocess v2',
-    model: 'contrastive_clustering',
-    steps: ['clr_ilr', 'batch_correction', 'prevalence', 'rarefaction'],
-    status: 'completed',
-    metrics: [
-      { label: 'ARI', value: 0.76 },
-      { label: 'NMI', value: 0.7 },
-      { label: 'SIL', value: 0.58 },
-    ],
-    createdAt: '2025-05-28T10:12:00Z',
-    duration: '9m 10s',
-    owner: 'Dr. Chen',
+function publicCardFromExperiment(exp: PublicExperimentItem): PublicExperimentCard {
+  const tags = [exp.owner_name, exp.pipeline_name, exp.model_type, exp.model_category, ...exp.preprocessing_steps]
+    .filter(Boolean)
+    .map(tag => String(tag).replace(/_/g, ' '));
+  const steps = exp.preprocessing_steps.map(step => (typeof step === 'string' ? step : String(step.type ?? JSON.stringify(step))));
+
+  return {
+    id: String(exp.experiment_id),
+    name: exp.experiment_name,
+    model: exp.model_type ?? exp.model_category,
+    steps,
+    status: exp.status,
+    metrics: exp.metrics,
+    createdAt: exp.created_at,
+    duration: fmtDuration(exp.duration_seconds),
+    owner: exp.owner_name,
     visibility: 'public',
-    description: 'Optimized preprocessing flow for IBD multi-site cohorts with CLR + batch correction.',
-    tags: ['ibd', 'multi-site', 'preprocess'],
-    templateLabel: 'Preprocess v2',
-  },
-  {
-    id: 'pub-002',
-    name: 'CRC Time-Series Atlas',
-    model: 'time_series',
-    steps: ['zero_inflation', 'phylogenetic_ilr', 'prevalence'],
-    status: 'completed',
-    metrics: [
-      { label: 'ARI', value: 0.69 },
-      { label: 'NMI', value: 0.64 },
-      { label: 'SIL', value: 0.51 },
-    ],
-    createdAt: '2025-05-22T08:44:00Z',
-    duration: '13m 40s',
-    owner: 'GenomeLab',
-    visibility: 'public',
-    description: 'Longitudinal CRC model tuned for seasonal microbiome patterns.',
-    tags: ['crc', 'time-series', 'longitudinal'],
-    templateLabel: 'Temporal CRC',
-  },
-  {
-    id: 'pub-003',
-    name: 'Neonatal Gut Pipeline',
-    model: 'supervised_classification',
-    steps: ['rarefaction', 'prevalence', 'clr_ilr'],
-    status: 'completed',
-    metrics: [
-      { label: 'ARI', value: 0.73 },
-      { label: 'NMI', value: 0.66 },
-      { label: 'SIL', value: 0.55 },
-    ],
-    createdAt: '2025-05-18T16:05:00Z',
-    duration: '7m 02s',
-    owner: 'BioAtlas',
-    visibility: 'public',
-    description: 'Template for neonatal gut signatures with mild batch correction.',
-    tags: ['neonatal', 'signature', 'template'],
-    templateLabel: 'Neonatal v1',
-  },
-];
+    description: `${exp.pipeline_name} · ${exp.model_type ?? 'Unknown model'}`,
+    tags,
+    templateLabel: exp.model_category ? exp.model_category.replace(/_/g, ' ') : undefined,
+  };
+}
 
 export function Experiments() {
   const navigate = useNavigate();
@@ -165,8 +162,14 @@ export function Experiments() {
   const [publicStatus, setPublicStatus] = useState<FilterStatus>('all');
   const [activeTab, setActiveTab] = useState<ExperimentVisibility>('user');
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
-  const [savedTemplates, setSavedTemplates] = useState<string[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [publicExperiments, setPublicExperiments] = useState<PublicExperimentCard[]>([]);
+  const [publicPage, setPublicPage] = useState(1);
+  const [publicPageSize] = useState(6);
+  const [publicTotal, setPublicTotal] = useState(0);
+  const [publicHasMore, setPublicHasMore] = useState(false);
+  const [publicLoading, setPublicLoading] = useState(false);
+  const [publicError, setPublicError] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState('');
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
@@ -235,7 +238,7 @@ export function Experiments() {
     };
   }, [draggingAssistant]);
 
-  const userExperiments = useMemo<ExperimentCard[]>(() => (
+  const userExperiments = useMemo<UserExperimentCard[]>(() => (
     experiments.map(exp => ({
       id: String(exp.experiment_id),
       name: exp.experiment_name,
@@ -253,53 +256,37 @@ export function Experiments() {
     }))
   ), [experiments]);
 
-  const matchesFilters = (exp: ExperimentCard, query: string, status: FilterStatus) => {
-    const q = query.trim().toLowerCase();
-    const matchesQuery = !q || [
-      exp.name,
-      exp.owner,
-      exp.description,
-      exp.model,
-      exp.tags.join(' '),
-    ].some(value => value.toLowerCase().includes(q));
-    const matchesStatus = status === 'all' ? true : exp.status === status;
-    return matchesQuery && matchesStatus;
-  };
-
   const filteredUserExperiments = useMemo(
-    () => userExperiments.filter(exp => matchesFilters(exp, userQuery, userStatus)),
+    () => userExperiments.filter(exp => {
+      const q = userQuery.trim().toLowerCase();
+      const matchesQuery = !q || [
+        exp.name,
+        exp.owner,
+        exp.description,
+        exp.model,
+        exp.tags.join(' '),
+      ].some(value => value.toLowerCase().includes(q));
+      const matchesStatus = userStatus === 'all' ? true : exp.status === userStatus;
+      return matchesQuery && matchesStatus;
+    }),
     [userExperiments, userQuery, userStatus]
   );
 
-  const filteredPublicExperiments = useMemo(
-    () => publicExperiments.filter(exp => matchesFilters(exp, publicQuery, publicStatus)),
-    [publicExperiments, publicQuery, publicStatus]
-  );
-
-  const attachedExperiments = useMemo(() => {
+  const attachedExperiments = useMemo<AttachableExperimentCard[]>(() => {
     const all = [...userExperiments, ...publicExperiments];
     const map = new Map(all.map(exp => [exp.id, exp]));
-    return attachedIds.map(id => map.get(id)).filter(Boolean) as ExperimentCard[];
+    return attachedIds.map(id => map.get(id)).filter(Boolean) as AttachableExperimentCard[];
   }, [attachedIds, publicExperiments, userExperiments]);
 
-  const attachedUserExperiments = useMemo(
-    () => attachedExperiments.filter(exp => exp.visibility === 'user' && /^\d+$/.test(exp.id)),
-    [attachedExperiments]
-  );
-
-  const attachedUserIds = useMemo(
-    () => attachedUserExperiments
+  const attachedExperimentIds = useMemo(
+    () => attachedExperiments
       .map(exp => Number(exp.id))
       .filter(id => Number.isFinite(id) && id > 0),
-    [attachedUserExperiments]
+    [attachedExperiments]
   );
 
   const toggleAttach = (id: string) => {
     setAttachedIds(prev => (prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]));
-  };
-
-  const toggleSave = (id: string) => {
-    setSavedTemplates(prev => (prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]));
   };
 
   const makeMessageId = () => `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -315,7 +302,7 @@ export function Experiments() {
         id: makeMessageId(),
         role: 'user',
         content: prompt,
-        experimentId: attachedUserIds.length > 0 ? attachedUserIds[0] : null,
+        experimentId: attachedExperimentIds.length > 0 ? attachedExperimentIds[0] : null,
       },
     ]));
     setChatInput('');
@@ -323,7 +310,7 @@ export function Experiments() {
 
     try {
       const response = await chatAboutExperiment({
-        experiment_ids: attachedUserIds,
+        experiment_ids: attachedExperimentIds,
         prompt,
       });
       setChatMessages(prev => ([
@@ -344,7 +331,10 @@ export function Experiments() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await loadExperiments();
+    await Promise.all([
+      loadExperiments(),
+      loadPublicExperimentPage(1, true),
+    ]);
     setRefreshing(false);
   };
 
@@ -662,6 +652,108 @@ export function Experiments() {
                     >
                       <Maximize2 size={14} />
                     </button>
+                    <Badge variant="muted">Beta</Badge>
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <p className="text-[11px] text-slate-500">Attached experiments</p>
+                  {attachedExperiments.length === 0 && (
+                    <p className="text-xs text-slate-600">No experiments attached yet.</p>
+                  )}
+                  {attachedExperiments.map(exp => (
+                    <div key={exp.id} className="flex items-center justify-between bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+                      <div>
+                        <p className="text-xs text-slate-200 font-semibold">{exp.name}</p>
+                        <p className="text-[10px] text-slate-600">{exp.visibility === 'public' ? 'Public' : 'Private'} · {exp.owner}</p>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<Minus size={12} />}
+                        onClick={() => toggleAttach(exp.id)}
+                      >
+                        Detach
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+                <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-slate-500">
+                    <span>Atlas Copilot</span>
+                    <span className="text-[10px] text-slate-600">
+                      {attachedExperiments.length === 0
+                        ? 'General context'
+                        : attachedExperiments.length === 1
+                          ? `Context: ${attachedExperiments[0].name}`
+                          : `Context: ${attachedExperiments.length} experiments`}
+                    </span>
+                  </div>
+                  {chatMessages.length === 0 ? (
+                    <>
+                      <div className="text-xs text-slate-300 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2">
+                        I can summarize attached experiments, compare runs, or draft a pipeline preset.
+                      </div>
+                      <div className="text-xs text-slate-600">Try: “Compare ARI across attached experiments.”</div>
+                    </>
+                  ) : (
+                    <div className={`space-y-2 ${chatMessagesHeight} overflow-auto pr-1`}>
+                      {chatMessages.map(message => (
+                        <div
+                          key={message.id}
+                          className={
+                            message.role === 'user'
+                              ? 'text-xs text-cyan-100 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-3 py-2'
+                              : 'text-xs text-slate-200 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2'
+                          }
+                        >
+                          {message.content}
+                        </div>
+                      ))}
+                      {chatBusy && (
+                        <div className="flex items-center gap-2 text-xs text-slate-500">
+                          <Loader2 size={12} className="animate-spin" />
+                          Thinking...
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  {chatError && (
+                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 flex items-center gap-2">
+                      <AlertCircle size={12} className="shrink-0" />
+                      {chatError}
+                    </div>
+                  )}
+                  <textarea
+                    rows={chatTextareaRows}
+                    value={chatInput}
+                    onChange={event => setChatInput(event.target.value)}
+                    placeholder="Ask Atlas Copilot about the attached experiments..."
+                    className="w-full resize-none bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+                  />
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={handleChatSend}
+                    disabled={chatBusy || chatInput.trim().length === 0}
+                    icon={chatBusy ? <Loader2 size={12} className="animate-spin" /> : undefined}
+                  >
+                    {chatBusy ? 'Sending' : 'Send'}
+                  </Button>
+                </div>
+              </Card>
+            </div>
+          )}
+          {chatMaximized && (
+            <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+              <Card className="w-full max-w-4xl p-6 space-y-4 border-slate-800/80 shadow-xl shadow-slate-950/50">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <h4 className="text-sm font-semibold text-slate-200">Atlas Copilot</h4>
+                    <p className="text-xs text-slate-600">Ask questions about attached experiments or general trends.</p>
+                  </div>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setChatOpen(false)}

@@ -6,6 +6,7 @@ from app.domain.dashboard import DashboardAllExperimentsResponse, DashboardExper
 from app.repositories.experiments import ExperimentRepository
 
 
+
 async def list_past_experiments(
     session: AsyncSession,
     scientist_id: int,
