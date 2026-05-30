@@ -235,6 +235,7 @@ export function DataIngestion() {
   const [sampleIdExamples, setSampleIdExamples] = useState<string[]>([]);
   const [metadataIdExamples, setMetadataIdExamples] = useState<Array<{ value: string; rowNum: number }>>([]);
 
+
   const getTransformedKey = (key: string) => {
     let k = key;
     if (abundancePrefixDel && k.startsWith(abundancePrefixDel)) {
@@ -533,6 +534,7 @@ export function DataIngestion() {
       if (abundanceSuffixDel) form.append('abundance_suffix_del', abundanceSuffixDel);
       form.append('is_transposed', String(isTransposed));
       form.append('is_metadata_transposed', String(isMetadataTransposed));
+
 
       const result = await uploadDataset(form);
       setIngestionResult(result);
@@ -1323,6 +1325,7 @@ export function DataIngestion() {
         isMetadataTransposed={isMetadataTransposed}
         onChangeAbundanceTransposed={setIsTransposed}
         onChangeMetadataTransposed={setIsMetadataTransposed}
+        showCombinedTab={currentStep === 3}
       />
     </PageLayout>
   );

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
-import { AlertCircle, Eye } from 'lucide-react';
+import { AlertCircle, Eye, AlertTriangle } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { previewPreprocessing, previewIngestion, fetchDatasetPreview } from '../../services/api';
 import type { PreprocessingStepInstance, PreprocessingPreviewResponse, DatasetColumn, IngestionPreviewResponse } from '../../services/api';
@@ -70,6 +70,7 @@ interface Props {
 
   // Stored Raw Preview mode props
   rawDatasetId?: number | null;
+  showCombinedTab?: boolean;
 }
 
 export function PreviewModal({
@@ -91,9 +92,10 @@ export function PreviewModal({
   onChangeAbundanceTransposed,
   onChangeMetadataTransposed,
   rawDatasetId,
+  showCombinedTab,
 }: Props) {
   const isIngestion = !!abundanceFile || !!rawDatasetId;
-  const [activeTab, setActiveTab] = useState<'before' | 'after' | 'abundance' | 'metadata'>('before');
+  const [activeTab, setActiveTab] = useState<'before' | 'after' | 'abundance' | 'metadata' | 'combined'>('before');
   const [internalLoading, setInternalLoading] = useState(false);
   const [preprocessingData, setPreprocessingData] = useState<PreprocessingPreviewResponse | null>(null);
   const [ingestionPreviewData, setIngestionPreviewData] = useState<IngestionPreviewResponse | null>(null);
@@ -196,7 +198,7 @@ export function PreviewModal({
   ]);
 
   const current = isIngestion
-    ? (ingestionPreviewData ? ingestionPreviewData[activeTab as 'abundance' | 'metadata'] : null)
+    ? (ingestionPreviewData ? ingestionPreviewData[activeTab as 'abundance' | 'metadata' | 'combined'] ?? null : null)
     : (preprocessingData ? preprocessingData[activeTab as 'before' | 'after'] : null);
 
   const totalCols = current ? current.preview.columns.length : 0;
@@ -211,15 +213,19 @@ export function PreviewModal({
       if (activeTab === 'abundance') {
         const firstCol = current.preview.columns[0];
         return firstCol ? new Set<string>([firstCol]) : new Set<string>();
+      } else if (activeTab === 'combined') {
+        // In combined view, treat all columns from the metadata table as meta-colored, plus Sample_ID
+        const metaCols = ingestionPreviewData?.metadata?.preview.columns ?? [];
+        return new Set<string>(['Sample_ID', ...metaCols]);
       } else {
         return new Set<string>(current.preview.columns);
       }
     } else {
       return new Set<string>(columns.filter(c => c.category === 'metadata').map(c => c.name));
     }
-  }, [isIngestion, current, activeTab, columns]);
+  }, [isIngestion, current, activeTab, columns, ingestionPreviewData]);
 
-  const handleTabChange = (tab: 'before' | 'after' | 'abundance' | 'metadata') => {
+  const handleTabChange = (tab: 'before' | 'after' | 'abundance' | 'metadata' | 'combined') => {
     setActiveTab(tab);
     setColOffset(0);
   };
@@ -277,6 +283,8 @@ export function PreviewModal({
           isMetadataTransposed={isMetadataTransposed}
           onChangeAbundanceTransposed={onChangeAbundanceTransposed}
           onChangeMetadataTransposed={onChangeMetadataTransposed}
+          abundanceFile={abundanceFile}
+          showCombinedTab={showCombinedTab}
         />
       ) : null}
     </Modal>
@@ -287,8 +295,8 @@ interface PreviewContentProps {
   isIngestion: boolean;
   previewDataPreprocessing: PreprocessingPreviewResponse | null;
   previewDataIngestion: IngestionPreviewResponse | null;
-  activeTab: 'before' | 'after' | 'abundance' | 'metadata';
-  onTabChange: (tab: 'before' | 'after' | 'abundance' | 'metadata') => void;
+  activeTab: 'before' | 'after' | 'abundance' | 'metadata' | 'combined';
+  onTabChange: (tab: 'before' | 'after' | 'abundance' | 'metadata' | 'combined') => void;
   colOffset: number;
   setColOffset: (offset: number) => void;
   visibleColumns: string[];
@@ -299,6 +307,8 @@ interface PreviewContentProps {
   isMetadataTransposed?: boolean;
   onChangeAbundanceTransposed?: (val: boolean) => void;
   onChangeMetadataTransposed?: (val: boolean) => void;
+  abundanceFile?: File | null;
+  showCombinedTab?: boolean;
 }
 
 function PreviewContent({
@@ -317,6 +327,8 @@ function PreviewContent({
   isMetadataTransposed,
   onChangeAbundanceTransposed,
   onChangeMetadataTransposed,
+  abundanceFile,
+  showCombinedTab,
 }: PreviewContentProps) {
   const [renderedRowsCount, setRenderedRowsCount] = useState(10);
   const tableContainerRef = useRef<HTMLDivElement>(null);
@@ -398,6 +410,19 @@ function PreviewContent({
                   )}
                 >
                   Metadata Table {`(${previewDataIngestion.metadata.shape.rows} × ${previewDataIngestion.metadata.shape.cols})`}
+                </button>
+              )}
+              {previewDataIngestion?.combined && (showCombinedTab || !abundanceFile) && (
+                <button
+                  onClick={() => onTabChange('combined')}
+                  className={cn(
+                    'px-4 py-2 text-xs font-semibold border-b-2 transition-all cursor-pointer',
+                    activeTab === 'combined'
+                      ? 'border-violet-500 text-violet-400'
+                      : 'border-transparent text-slate-500 hover:text-slate-300'
+                  )}
+                >
+                  Combined {`(${previewDataIngestion.combined.shape.rows} × ${previewDataIngestion.combined.shape.cols})`}
                 </button>
               )}
             </>

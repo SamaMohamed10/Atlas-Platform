@@ -87,25 +87,29 @@ async def upload_dataset(
             detail=f"Abundance file must be one of {sorted(_ALLOWED_ABUNDANCE_EXTS)}. Got '{data_ext}'.",
         )
 
-    # Read and transpose abundance if requested
+    # Read, transpose, and automatically deduplicate abundance
     data_bytes = await data_file.read()
-    if is_transposed:
-        abund_df = _parse_bytes_local(data_bytes, data_file.filename or "data.csv")
-        if not abund_df.empty:
+    abund_df = _parse_bytes_local(data_bytes, data_file.filename or "data.csv")
+    if not abund_df.empty:
+        if is_transposed:
             first_col = abund_df.columns[0]
             abund_df = abund_df.set_index(first_col).T.reset_index()
             abund_df = abund_df.rename(columns={"index": first_col})
-            
-            import io
-            ext = _ext(data_file.filename or "")
-            if ext == ".xlsx":
-                out_buf = io.BytesIO()
-                abund_df.to_excel(out_buf, index=False)
-                data_bytes = out_buf.getvalue()
-            elif ext in (".tsv", ".txt"):
-                data_bytes = abund_df.to_csv(index=False, sep="\t").encode("utf-8")
-            else:
-                data_bytes = abund_df.to_csv(index=False).encode("utf-8")
+
+        join_col = abundance_join_col or (abund_df.columns[0] if len(abund_df.columns) > 0 else "")
+        if join_col in abund_df.columns:
+            abund_df = abund_df.drop_duplicates(subset=[join_col], keep="first")
+        
+        import io
+        ext = _ext(data_file.filename or "")
+        if ext == ".xlsx":
+            out_buf = io.BytesIO()
+            abund_df.to_excel(out_buf, index=False)
+            data_bytes = out_buf.getvalue()
+        elif ext in (".tsv", ".txt"):
+            data_bytes = abund_df.to_csv(index=False, sep="\t").encode("utf-8")
+        else:
+            data_bytes = abund_df.to_csv(index=False).encode("utf-8")
 
     data_info = _file_info(data_file.filename or "data", data_bytes)
 
@@ -119,22 +123,26 @@ async def upload_dataset(
                 detail=f"Metadata file must be one of {sorted(_ALLOWED_METADATA_EXTS)}. Got '{meta_ext}'.",
             )
         metadata_bytes = await metadata_file.read()
-        if is_metadata_transposed:
-            meta_df = _parse_bytes_local(metadata_bytes, metadata_file.filename)
-            if not meta_df.empty:
+        meta_df = _parse_bytes_local(metadata_bytes, metadata_file.filename)
+        if not meta_df.empty:
+            if is_metadata_transposed:
                 first_col = meta_df.columns[0]
                 meta_df = meta_df.set_index(first_col).T.reset_index()
                 meta_df = meta_df.rename(columns={"index": first_col})
-                
-                import io
-                if meta_ext == ".xlsx":
-                    out_buf = io.BytesIO()
-                    meta_df.to_excel(out_buf, index=False)
-                    metadata_bytes = out_buf.getvalue()
-                elif meta_ext in (".tsv", ".txt"):
-                    metadata_bytes = meta_df.to_csv(index=False, sep="\t").encode("utf-8")
-                else:
-                    metadata_bytes = meta_df.to_csv(index=False).encode("utf-8")
+
+            right_key = metadata_join_col or (meta_df.columns[0] if len(meta_df.columns) > 0 else "")
+            if right_key in meta_df.columns:
+                meta_df = meta_df.drop_duplicates(subset=[right_key], keep="first")
+            
+            import io
+            if meta_ext == ".xlsx":
+                out_buf = io.BytesIO()
+                meta_df.to_excel(out_buf, index=False)
+                metadata_bytes = out_buf.getvalue()
+            elif meta_ext in (".tsv", ".txt"):
+                metadata_bytes = meta_df.to_csv(index=False, sep="\t").encode("utf-8")
+            else:
+                metadata_bytes = meta_df.to_csv(index=False).encode("utf-8")
         
         metadata_info = _file_info(metadata_file.filename, metadata_bytes)
 
@@ -144,16 +152,15 @@ async def upload_dataset(
         **{**data_info.model_dump(), "row_count": data_rows, "column_count": data_cols}
     )
 
-    if metadata_bytes and metadata_file and metadata_file.filename:
-        meta_rows, meta_cols = _count_shape(metadata_bytes, metadata_file.filename)
-        if metadata_info:
-            metadata_info = IngestedFileInfo(
-                **{
-                    **metadata_info.model_dump(),
-                    "row_count": meta_rows,
-                    "column_count": meta_cols,
-                }
-            )
+    if metadata_bytes:
+        meta_rows, meta_cols = _count_shape(metadata_bytes, metadata_file.filename or "")
+        metadata_info = IngestedFileInfo(
+            **{
+                **metadata_info.model_dump(),
+                "row_count": meta_rows,
+                "column_count": meta_cols,
+            }
+        )
 
     # Persist to DB
     record = Data(
@@ -238,11 +245,18 @@ async def preview_dataset(
                 left_keys = left_keys.apply(lambda k: k + abundance_suffix_add)
             abund_df[join_col] = left_keys
 
+        if join_col and join_col in abund_df.columns:
+            abund_df = abund_df.drop_duplicates(subset=[join_col], keep="first")
+
         abund_shape = {"rows": len(abund_df), "cols": len(abund_df.columns)}
         abund_preview = _get_preview_local(abund_df)
 
         meta_shape = None
         meta_preview = None
+        combined_shape = None
+        combined_preview = None
+        meta_df = None
+
         if metadata_file and metadata_file.filename:
             meta_bytes = await metadata_file.read()
             meta_df = _parse_bytes_local(meta_bytes, metadata_file.filename)
@@ -252,18 +266,65 @@ async def preview_dataset(
                 meta_df = meta_df.set_index(first_col).T.reset_index()
                 meta_df = meta_df.rename(columns={"index": first_col})
 
+            right_key = metadata_join_col or (meta_df.columns[0] if len(meta_df.columns) > 0 else "")
+            if right_key and right_key in meta_df.columns:
+                meta_df = meta_df.drop_duplicates(subset=[right_key], keep="first")
+
             meta_shape = {"rows": len(meta_df), "cols": len(meta_df.columns)}
             meta_preview = _get_preview_local(meta_df)
+
+        # Build combined (joined) table when both files present
+        if meta_df is not None and not abund_df.empty and not meta_df.empty:
+            try:
+                left_key = join_col
+                right_key = metadata_join_col or (meta_df.columns[0] if len(meta_df.columns) > 0 else "")
+
+                if left_key and right_key and left_key in abund_df.columns and right_key in meta_df.columns:
+                    abund_for_join = abund_df.copy()
+                    meta_for_join = meta_df.copy()
+
+                    # Avoid duplicate columns by suffixing metadata-only cols
+                    meta_cols_to_add = [c for c in meta_for_join.columns if c != right_key]
+                    # Rename conflicting columns in metadata to avoid collision
+                    rename_map = {c: f"{c}_meta" for c in meta_cols_to_add if c in abund_for_join.columns}
+                    meta_for_join = meta_for_join.rename(columns=rename_map)
+
+                    # Drop duplicates on the metadata join key to avoid row duplication
+                    meta_for_join = meta_for_join.drop_duplicates(subset=[right_key])
+
+                    # Rename join keys in both datasets to "Sample_ID"
+                    abund_for_join = abund_for_join.rename(columns={left_key: "Sample_ID"})
+                    meta_for_join = meta_for_join.rename(columns={right_key: "Sample_ID"})
+
+                    combined = abund_for_join.merge(
+                        meta_for_join,
+                        on="Sample_ID",
+                        how="left",  # Keep all abundance rows
+                    )
+                    # Column order: metadata first, then abundance
+                    renamed_meta_cols = [rename_map.get(c, c) for c in meta_cols_to_add]
+                    abund_cols = [c for c in combined.columns if c != "Sample_ID" and c not in renamed_meta_cols]
+                    ordered = ["Sample_ID"] + renamed_meta_cols + abund_cols
+                    combined = combined[[c for c in ordered if c in combined.columns]]
+
+                    combined_shape = {"rows": len(combined), "cols": len(combined.columns)}
+                    combined_preview = _get_preview_local(combined)
+            except Exception as join_exc:
+                logger.warning("Combined preview join failed: %s", join_exc)
 
         return {
             "abundance": {
                 "shape": abund_shape,
-                "preview": abund_preview
+                "preview": abund_preview,
             },
             "metadata": {
                 "shape": meta_shape,
-                "preview": meta_preview
-            } if metadata_file and metadata_file.filename else None
+                "preview": meta_preview,
+            } if meta_df is not None else None,
+            "combined": {
+                "shape": combined_shape,
+                "preview": combined_preview
+            } if combined_preview is not None else None,
         }
     except Exception as exc:
         logger.exception("Ingestion preview failed")
@@ -485,10 +546,48 @@ async def get_dataset_preview(
         
         meta_shape = None
         meta_preview = None
+        combined_shape = None
+        combined_preview = None
         if meta_df is not None:
             meta_shape = {"rows": len(meta_df), "cols": len(meta_df.columns)}
             meta_preview = _get_preview_local(meta_df)
-            
+
+            # Build combined (joined) table using saved join column config
+            try:
+                left_key = record.abundance_join_col or (abund_df.columns[0] if len(abund_df.columns) > 0 else "")
+                right_key = record.metadata_join_col or (meta_df.columns[0] if len(meta_df.columns) > 0 else "")
+
+                if left_key and right_key and left_key in abund_df.columns and right_key in meta_df.columns:
+                    abund_for_join = abund_df.copy()
+                    meta_for_join = meta_df.copy()
+
+                    meta_cols_to_add = [c for c in meta_for_join.columns if c != right_key]
+                    rename_map = {c: f"{c}_meta" for c in meta_cols_to_add if c in abund_for_join.columns}
+                    meta_for_join = meta_for_join.rename(columns=rename_map)
+
+                    # Drop duplicates on the metadata join key to avoid row duplication
+                    meta_for_join = meta_for_join.drop_duplicates(subset=[right_key])
+
+                    # Rename join keys in both datasets to "Sample_ID"
+                    abund_for_join = abund_for_join.rename(columns={left_key: "Sample_ID"})
+                    meta_for_join = meta_for_join.rename(columns={right_key: "Sample_ID"})
+
+                    combined = abund_for_join.merge(
+                        meta_for_join,
+                        on="Sample_ID",
+                        how="left",  # Keep all abundance rows
+                    )
+                    # Column order: metadata first, then abundance
+                    renamed_meta_cols = [rename_map.get(c, c) for c in meta_cols_to_add]
+                    abund_cols = [c for c in combined.columns if c != "Sample_ID" and c not in renamed_meta_cols]
+                    ordered = ["Sample_ID"] + renamed_meta_cols + abund_cols
+                    combined = combined[[c for c in ordered if c in combined.columns]]
+
+                    combined_shape = {"rows": len(combined), "cols": len(combined.columns)}
+                    combined_preview = _get_preview_local(combined)
+            except Exception as join_exc:
+                logger.warning("Combined dataset preview join failed: %s", join_exc)
+
         return {
             "abundance": {
                 "shape": abund_shape,
@@ -497,7 +596,11 @@ async def get_dataset_preview(
             "metadata": {
                 "shape": meta_shape,
                 "preview": meta_preview
-            } if meta_df is not None else None
+            } if meta_df is not None else None,
+            "combined": {
+                "shape": combined_shape,
+                "preview": combined_preview
+            } if combined_preview is not None else None,
         }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
