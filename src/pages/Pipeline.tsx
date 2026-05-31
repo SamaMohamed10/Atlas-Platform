@@ -280,7 +280,7 @@ export function Pipeline() {
           pipeline_name: pipelineName,
           experiment_name: modalMode === 'run' ? experimentName : null,
           data_id: selectedDatasetId ?? null,
-          preprocessing_steps: steps.filter(s => s.enabled).map(s => s.id),
+          preprocessing_steps: steps.filter(s => s.enabled),
           model_category: selectedCategoryId,
           model_type: resolveModelType(),
           hyperparameters: resolveHyperparams(),

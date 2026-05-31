@@ -70,56 +70,60 @@ function fmtDuration(secs: number | null) {
 
 function metricTilesFromExperiment(exp: ExperimentItem): MetricTile[] {
   const metrics = exp.metrics;
-  const extra = metrics.extra ?? {};
+  const extra = (metrics.extra ?? {}) as Record<string, unknown>;
   const tiles: MetricTile[] = [];
-  const push = (label: string, value: number | null) => {
-    if (value != null && !Number.isNaN(Number(value))) {
-      tiles.push({ label, value });
-    }
+  const push = (label: string, value: unknown) => {
+    const n = Number(value);
+    if (value != null && !Number.isNaN(n)) tiles.push({ label, value: n });
   };
 
-  const modelCategory = exp.model_category.toLowerCase();
+  const cat = exp.model_category?.toLowerCase() ?? '';
+  const mt = exp.model_type?.toLowerCase() ?? '';
 
-  const statisticalMetrics = [
-    ['Diff. Abundant Taxa', extra['n_significant_proxy']],
-    ['% Taxa Significant', extra['pct_significant']],
-    ['Total Taxa Tested', extra['n_taxa_tested']],
-    ['Mean Shannon', extra['mean_shannon']],
-    ['Mean Richness', extra['mean_richness']],
-    ['Mean Evenness', extra['mean_evenness']],
-  ] as const;
+  if (cat.includes('super') && !cat.includes('self') && !cat.includes('unsuper')) {
+    // Supervised
+    push('Accuracy', metrics.accuracy);
+    push('F1', metrics.f1_weighted);
+    push('ROC-AUC', metrics.roc_auc);
+  } else if (cat.includes('self')) {
+    // Self-supervised: show contrastive loss + silhouette from embedding
+    push('Contrastive Loss', extra['final_contrastive_loss']);
+    push('Silhouette', extra['silhouette_score']);
+    push('Recon. MSE', extra['reconstruction_mse_masked'] ?? extra['masked_reconstruction_mse']);
+  } else if (cat.includes('stat')) {
+    // Statistical
+    push('Diff. Taxa', extra['n_significant_proxy']);
+    push('% Significant', extra['pct_significant']);
+    push('Mean Shannon', extra['mean_shannon']);
+    push('Mean Bray-Curtis', extra['mean_bray_curtis']);
+    push('Mean Richness', extra['mean_richness']);
+    push('Mean Evenness', extra['mean_evenness']);
+  } else {
+    // Unsupervised — per-model tiles
+    if (mt === 'pca') {
+      push('Variance Explained', extra['cumulative_variance_explained']);
+      push('N Components', extra['n_components'] ?? extra['n_components_learned']);
+    } else if (mt === 'umap') {
+      push('Silhouette', metrics.silhouette);
+      push('N Components', extra['n_components_learned']);
+    } else if (mt === 'dbscan') {
+      push('Clusters Found', extra['n_clusters_found']);
+      push('Noise Points', extra['noise_points']);
+      push('Silhouette', metrics.silhouette);
+    } else if (mt === 'autoencoder') {
+      push('Recon. MSE', extra['reconstruction_mse']);
+      push('Recon. MAE', extra['reconstruction_mae']);
+      push('Silhouette', metrics.silhouette);
+    } else {
+      // kmeans, hierarchical, and fallback
+      push('Silhouette', metrics.silhouette);
+      push('Calinski', metrics.calinski_harabasz);
+      push('Davies-B.', metrics.davies_bouldin);
+      push('Inertia', extra['inertia']);
+    }
+  }
 
-  const clusteringMetrics = [
-    ['Silhouette', metrics.silhouette],
-    ['ARI', metrics.ari],
-    ['NMI', metrics.nmi],
-    ['Calinski', metrics.calinski_harabasz],
-    ['Davies', metrics.davies_bouldin],
-    ['Inertia', extra['inertia']],
-  ] as const;
-
-  const supervisedMetrics = [
-    ['Accuracy', metrics.accuracy],
-    ['F1', metrics.f1_weighted],
-    ['ROC-AUC', metrics.roc_auc],
-  ] as const;
-
-  const defaultMetrics = [
-    ...supervisedMetrics,
-    ...clusteringMetrics,
-    ...statisticalMetrics,
-  ] as const;
-
-  const source = modelCategory.includes('stat')
-    ? statisticalMetrics
-    : modelCategory.includes('cluster') || modelCategory.includes('unsuper')
-      ? clusteringMetrics
-      : supervisedMetrics.length > 0
-        ? supervisedMetrics
-        : defaultMetrics;
-
-  source.forEach(([label, value]) => push(label, value as number | null));
-  return tiles.slice(0, 3);
+  return tiles.filter(t => t.value != null).slice(0, 3);
 }
 
 function StatusIcon({ status }: { status: ExperimentItem['status'] }) {

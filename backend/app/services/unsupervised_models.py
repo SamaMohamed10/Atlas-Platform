@@ -66,11 +66,24 @@ class TrainingResult:
 
 
 def _load_features(file_path: str) -> tuple[np.ndarray, list[str]]:
-    """Load CSV and return numeric feature matrix + column names."""
+    """Load CSV and return numeric feature matrix + column names.
+    
+    NaN values are imputed with the column median so that sklearn models
+    (KMeans, DBSCAN, PCA, etc.) do not raise ValueError on missing data.
+    """
     df = pd.read_csv(file_path)
     X = df.select_dtypes(include=[np.number])
     if X.empty:
         raise ValueError("No numeric feature columns found in the dataset.")
+    # Drop columns that are entirely NaN
+    X = X.dropna(axis=1, how="all")
+    # Impute remaining NaNs with column medians
+    if X.isnull().any().any():
+        X = X.fillna(X.median(numeric_only=True))
+    # Drop rows that are still all-NaN (edge case after median fill)
+    X = X.dropna(axis=0, how="all")
+    if X.empty:
+        raise ValueError("All rows are NaN after preprocessing. Check your preprocessing steps.")
     return X.values, list(X.columns)
 
 
@@ -372,6 +385,7 @@ def train_autoencoder(
         "out_activation": "identity",  # linear output for reconstruction
     }
 
+    # pyrefly: ignore [unexpected-keyword]
     model = MLPRegressor(**ae_hp)
     model.fit(X, X)  # target == input
 

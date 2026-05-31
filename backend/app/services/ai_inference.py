@@ -262,7 +262,7 @@ async def train_self_supervised_model(
     if not is_self_supervised(request.model_type):
         raise ValueError(
             f"'{request.model_type.value}' is not a self-supervised model type. "
-            "Supported: simclr, byol, mae, ts2vec, cpc."
+            "Supported: simclr, mae, ts2vec, cpc, tstcc, cdcc."
         )
 
     repo = AIModelRepository(session)

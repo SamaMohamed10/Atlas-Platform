@@ -25,7 +25,7 @@ class ModelType(str, Enum):
     AUTOENCODER = "autoencoder"
     # Self-supervised
     SIMCLR = "simclr"
-    BYOL = "byol"
+
     MAE = "mae"
     TS2VEC = "ts2vec"
     CPC = "cpc"
@@ -56,7 +56,7 @@ _UNSUPERVISED_TYPES: frozenset[str] = frozenset(
 _SELF_SUPERVISED_TYPES: frozenset[str] = frozenset(
     {
         ModelType.SIMCLR,
-        ModelType.BYOL,
+
         ModelType.MAE,
         ModelType.TS2VEC,
         ModelType.CPC,
@@ -128,7 +128,7 @@ class TrainSelfSupervisedModelRequest(BaseModel):
         ...,
         description=(
             "Type of self-supervised model to train "
-            "(simclr | byol | mae | ts2vec | cpc | tstcc | cdcc)"
+            "(simclr | mae | ts2vec | cpc | tstcc | cdcc)"
         ),
     )
     parameters: dict[str, Any] | None = Field(

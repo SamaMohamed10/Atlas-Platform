@@ -289,7 +289,7 @@ export type SaveOrRunRequest = {
   pipeline_name?: string | null;
   experiment_name?: string | null;
   data_id?: number | null;
-  preprocessing_steps?: string[];
+  preprocessing_steps?: PreprocessingStepInstance[];
   model_category?: string | null;
   model_type?: string | null;
   is_public?: boolean;

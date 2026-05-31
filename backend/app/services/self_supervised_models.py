@@ -1,11 +1,10 @@
 """
 self_supervised_models.py
 ~~~~~~~~~~~~~~~~~~~~~~~~~
-Implements seven self-supervised representation-learning models for microbiome data.
+Implements six self-supervised representation-learning models for microbiome data.
 All are implemented in pure NumPy / scikit-learn — no PyTorch or TensorFlow required.
 
   • SimCLR    – contrastive learning via augmented-view agreement (NT-Xent loss)
-  • BYOL      – Bootstrap Your Own Latent; contrastive-free, no negative pairs needed
   • MAE       – Masked Autoencoder; reconstructs randomly masked OTU features (BERT-style)
   • TS2Vec    – time-series contrastive coding via temporal-consistency loss
   • CPC       – Contrastive Predictive Coding; predicts future latent states from past ones
@@ -63,12 +62,23 @@ class TrainingResult:
 def _load_features(
     file_path: str,
 ) -> tuple[np.ndarray, list[str]]:
-    """Load CSV → numeric feature matrix + column names (no target needed)."""
+    """Load CSV → numeric feature matrix + column names (no target needed).
+    
+    NaN values are imputed with column medians to prevent sklearn errors.
+    """
     df = pd.read_csv(file_path)
     X = df.select_dtypes(include=[np.number])
     if X.empty:
         raise ValueError("No numeric feature columns found in the dataset.")
+    # Drop all-NaN columns, then median-impute the rest
+    X = X.dropna(axis=1, how="all")
+    if X.isnull().any().any():
+        X = X.fillna(X.median(numeric_only=True))
+    X = X.dropna(axis=0, how="all")
+    if X.empty:
+        raise ValueError("All rows are NaN after preprocessing. Check your preprocessing steps.")
     return X.values, list(X.columns)
+
 
 
 def _load_with_optional_label(
@@ -90,6 +100,13 @@ def _load_with_optional_label(
     )
     if X.empty:
         raise ValueError("No numeric feature columns found after dropping the label.")
+    # NaN imputation
+    X = X.dropna(axis=1, how="all")
+    if X.isnull().any().any():
+        X = X.fillna(X.median(numeric_only=True))
+    X = X.dropna(axis=0, how="all")
+    if y is not None and len(y) != len(X):
+        y = y[:len(X)]
     return X.values, y, list(X.columns)
 
 
@@ -109,6 +126,10 @@ def _load_temporal(
 
     if X.empty:
         raise ValueError("No numeric feature columns found.")
+    # NaN imputation
+    X = X.dropna(axis=1, how="all")
+    if X.isnull().any().any():
+        X = X.fillna(X.median(numeric_only=True))
     return X.values, t
 
 
@@ -154,9 +175,21 @@ def _augment_view(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# MLP encoder (shared by SimCLR, BYOL, CPC)
+# MLP encoder (shared by SimCLR, CPC)
 # We use sklearn MLPRegressor as a trainable encoder backbone.
 # ──────────────────────────────────────────────────────────────────────────────
+
+
+def _clean_X(X_raw: pd.DataFrame) -> pd.DataFrame:
+    """Drop all-NaN columns and median-impute remaining NaNs.
+
+    Called by every trainer that reads its own CSV to ensure sklearn models
+    never receive NaN values regardless of the preprocessing applied upstream.
+    """
+    X_raw = X_raw.dropna(axis=1, how="all")
+    if X_raw.isnull().any().any():
+        X_raw = X_raw.fillna(X_raw.median(numeric_only=True))
+    return X_raw
 
 
 def _build_encoder(
@@ -176,10 +209,7 @@ def _build_encoder(
         alpha=alpha,
         learning_rate_init=1e-3,
         max_iter=max_iter,
-        early_stopping=True,
-        validation_fraction=0.1,
         random_state=random_state,
-        out_activation="identity",
     )
     enc.fit(X_train, X_target)
     return enc
@@ -382,129 +412,6 @@ def train_simclr(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# 2. BYOL  (Bootstrap Your Own Latent)
-# ──────────────────────────────────────────────────────────────────────────────
-#
-# Grill et al., 2020.  Two networks: online (trained) and target (EMA of online).
-# Online network predicts the target network's representation of a different view.
-# No negative pairs → works well with small microbiome cohorts (<200 samples)
-# where finding hard negatives is unreliable.
-#
-# Implementation:
-#   • Online encoder (MLPRegressor) + target encoder (EMA copy)
-#   • EMA momentum updated each epoch: target ← τ·target + (1-τ)·online
-#   • Cosine similarity maximised between online prediction and target representation
-
-DEFAULT_BYOL_PARAMS: dict[str, Any] = {
-    "latent_dim": 64,
-    "hidden_layers": [256, 128],
-    "n_epochs": 20,
-    "ema_momentum": 0.996,  # τ — exponential moving average decay
-    "noise_std": 0.1,
-    "dropout_rate": 0.1,
-    "alpha": 1e-4,
-    "random_state": 42,
-    "label_column": None,
-}
-
-
-def train_byol(
-    file_path: str,
-    params: dict[str, Any] | None = None,
-) -> TrainingResult:
-    logger.info("Training BYOL | file=%s", file_path)
-    hp = {**DEFAULT_BYOL_PARAMS, **(params or {})}
-    rng = np.random.default_rng(hp["random_state"])
-
-    X_raw, y, _ = _load_with_optional_label(file_path, hp.get("label_column"))
-    scaler = StandardScaler()
-    X = scaler.fit_transform(X_raw)
-
-    latent_dim: int = int(hp["latent_dim"])
-    hidden_layers: tuple[int, ...] = tuple(hp["hidden_layers"])
-    tau: float = float(hp["ema_momentum"])
-    n_epochs: int = int(hp["n_epochs"])
-
-    # Initialise online encoder
-    X_v1 = _augment_view(X, rng, hp["noise_std"], hp["dropout_rate"])
-    X_v2 = _augment_view(X, rng, hp["noise_std"], hp["dropout_rate"])
-
-    online_enc = _build_encoder(
-        X_v1,
-        X_v2,
-        hidden_layers=hidden_layers,
-        latent_dim=latent_dim,
-        alpha=float(hp["alpha"]),
-        max_iter=max(10, n_epochs * 2),
-        random_state=int(hp["random_state"]),
-    )
-
-    # Target encoder starts as a copy of online
-    target_enc = _build_encoder(
-        X_v1,
-        X_v2,
-        hidden_layers=hidden_layers,
-        latent_dim=latent_dim,
-        alpha=float(hp["alpha"]),
-        max_iter=1,
-        random_state=int(hp["random_state"]),
-    )
-    # Copy online weights to target
-    for o_coef, t_coef in zip(online_enc.coefs_, target_enc.coefs_):
-        t_coef[:] = o_coef
-    for o_int, t_int in zip(online_enc.intercepts_, target_enc.intercepts_):
-        t_int[:] = o_int
-
-    cosine_sims: list[float] = []
-
-    for epoch in range(n_epochs):
-        X_v1 = _augment_view(X, rng, hp["noise_std"], hp["dropout_rate"])
-        X_v2 = _augment_view(X, rng, hp["noise_std"], hp["dropout_rate"])
-
-        # Online predicts; target produces stable target
-        z_online = online_enc.predict(X_v1)
-        z_target = target_enc.predict(X_v2)
-
-        # Normalise and compute cosine similarity (BYOL maximises this)
-        z_on_n = z_online / (np.linalg.norm(z_online, axis=1, keepdims=True) + 1e-8)
-        z_tg_n = z_target / (np.linalg.norm(z_target, axis=1, keepdims=True) + 1e-8)
-        cos_sim = float(np.mean(np.sum(z_on_n * z_tg_n, axis=1)))
-        cosine_sims.append(cos_sim)
-
-        # Update online encoder toward target representations
-        online_enc.partial_fit(X_v1, z_target)
-
-        # EMA update of target weights
-        for o_coef, t_coef in zip(online_enc.coefs_, target_enc.coefs_):
-            t_coef[:] = tau * t_coef + (1 - tau) * o_coef
-        for o_int, t_int in zip(online_enc.intercepts_, target_enc.intercepts_):
-            t_int[:] = tau * t_int + (1 - tau) * o_int
-
-    Z = online_enc.predict(X)
-
-    metrics: dict[str, Any] = {
-        "cosine_similarity_per_epoch": cosine_sims,
-        "final_cosine_similarity": cosine_sims[-1],
-        "n_epochs": n_epochs,
-        "ema_momentum": tau,
-        "latent_dim": latent_dim,
-        **_embedding_stats(Z),
-    }
-
-    if y is not None:
-        metrics["linear_probe_accuracy"] = _linear_probe(Z, y, int(hp["random_state"]))
-        logger.info("BYOL linear probe accuracy=%.4f", metrics["linear_probe_accuracy"])
-
-    logger.info("BYOL done | final_cosine_sim=%.4f", cosine_sims[-1])
-    return TrainingResult(
-        metrics=metrics,
-        accuracy=0.0,
-        model_name_suffix="byol",
-        parameters_used={**hp, "hidden_layers": list(hidden_layers)},
-    )
-
-
-# ──────────────────────────────────────────────────────────────────────────────
 # 3. MAE  (Masked Autoencoder)
 # ──────────────────────────────────────────────────────────────────────────────
 #
@@ -564,7 +471,6 @@ def train_mae(
         "early_stopping": True,
         "validation_fraction": 0.1,
         "random_state": int(hp["random_state"]),
-        "out_activation": "identity",
     }
 
     model = MLPRegressor(**ae_hp)
@@ -586,7 +492,6 @@ def train_mae(
         alpha=float(hp["alpha"]),
         max_iter=50,
         random_state=int(hp["random_state"]),
-        out_activation="identity",
     )
     encoder_only.fit(X_masked, model.predict(X_masked))
     Z = encoder_only.predict(X)
@@ -672,6 +577,10 @@ def train_ts2vec(
     X_raw = df.drop(columns=drop_cols).select_dtypes(include=[np.number])
     if X_raw.empty:
         raise ValueError("No numeric feature columns found.")
+    # NaN imputation
+    X_raw = X_raw.dropna(axis=1, how="all")
+    if X_raw.isnull().any().any():
+        X_raw = X_raw.fillna(X_raw.median(numeric_only=True))
 
     y: np.ndarray | None = None
     if hp["label_column"] and hp["label_column"] in df.columns:
@@ -748,16 +657,16 @@ def train_ts2vec(
         c2 = np.array([_crop(t) for t in trajectories])
         encoder.partial_fit(c1, c2)
 
-    # Final embeddings: mean of all crops per trajectory
+    # Final embeddings: mean of multiple crops per trajectory
     Z_traj = np.array(
         [
             np.mean(
                 encoder.predict(
-                    np.array([_crop(t) for _ in range(5)])  # 5 crop samples averaged
+                    np.array([_crop(traj) for _ in range(5)])  # 5 crop samples averaged
                 ),
                 axis=0,
             )
-            for t in trajectories
+            for traj in trajectories
         ]
     )
 
@@ -844,6 +753,7 @@ def train_cpc(
     X_raw = df.drop(columns=drop_cols).select_dtypes(include=[np.number])
     if X_raw.empty:
         raise ValueError("No numeric feature columns found.")
+    X_raw = _clean_X(X_raw)  # median-impute NaNs
 
     y: np.ndarray | None = None
     if hp["label_column"] and hp["label_column"] in df.columns:
@@ -1036,6 +946,7 @@ def train_tstcc(
     X_raw = df.drop(columns=drop_cols).select_dtypes(include=[np.number])
     if X_raw.empty:
         raise ValueError("No numeric feature columns found.")
+    X_raw = _clean_X(X_raw)  # median-impute NaNs
 
     y: np.ndarray | None = None
     if hp["label_column"] and hp["label_column"] in df.columns:
@@ -1235,6 +1146,7 @@ def train_cdcc(
     X_raw = df.drop(columns=drop_cols).select_dtypes(include=[np.number])
     if X_raw.empty:
         raise ValueError("No numeric feature columns found.")
+    X_raw = _clean_X(X_raw)  # median-impute NaNs
 
     y: np.ndarray | None = None
     if hp["label_column"] and hp["label_column"] in df.columns:
@@ -1245,7 +1157,7 @@ def train_cdcc(
     X = scaler.fit_transform(X_raw.values)
     n_samples, n_features = X.shape
 
-    # Frequency-domain representation (fixed transform — no learnable FFT layer)
+    # Frequency-domain representation
     X_freq = _to_frequency_domain(X)  # (N, n_features//2+1)
     freq_dim = X_freq.shape[1]
 
@@ -1369,7 +1281,6 @@ def train_cdcc(
 
 _TRAINERS = {
     "simclr": train_simclr,
-    "byol": train_byol,
     "mae": train_mae,
     "ts2vec": train_ts2vec,
     "cpc": train_cpc,

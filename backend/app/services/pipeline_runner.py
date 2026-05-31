@@ -389,7 +389,7 @@ def _apply_preprocessing(
 
 _SUPERVISED = {"logistic_regression", "random_forest", "svm", "neural_network"}
 _UNSUPERVISED = {"kmeans", "dbscan", "hierarchical", "pca", "umap", "autoencoder"}
-_SELF_SUP = {"simclr", "byol", "mae", "ts2vec", "cpc", "tstcc", "cdcc"}
+_SELF_SUP = {"simclr", "mae", "ts2vec", "cpc", "tstcc", "cdcc"}
 _STATISTICAL = {"ancom_bc2", "alpha_diversity", "beta_diversity", "spiec_easi"}
 
 
@@ -721,16 +721,23 @@ def _run_self_supervised(
         except (TypeError, ValueError):
             params.pop("temperature", None)
 
-    result = run_self_supervised_training(model_type, tmp_path, params or None)
-    metrics = dict(result.metrics)
-    metrics["model_used"] = model_type
-    return metrics, "self_supervised"
+    try:
+        result = run_self_supervised_training(model_type, tmp_path, params or None)
+        metrics = dict(result.metrics)
+        metrics["model_used"] = model_type
+        return metrics, "self_supervised"
+    except Exception as exc:
+        logger.error("Self-supervised '%s' failed: %s", model_type, exc, exc_info=True)
+        raise RuntimeError(
+            f"Self-supervised model '{model_type}' failed: {exc}. "
+            "Check that your dataset has enough samples (≥20) and numeric features after preprocessing."
+        ) from exc
 
     """
     Each SSL method gets a genuinely different implementation so results differ:
 
     SimCLR  – contrastive: augment via Gaussian noise pairs, compute embedding alignment
-    BYOL    – bootstrap:   exponential moving average of encoder; measures prediction consistency
+
     MAE     – masked AE:   reconstruct 50% masked features; report reconstruction quality
     TS2Vec  – time-series: segment the samples into pseudo-time windows, contrastive on windows
     CPC     – predictive:  predict next-step feature from context; measure prediction error
@@ -790,42 +797,6 @@ def _run_self_supervised(
                 float(pca.explained_variance_ratio_.sum()), 4
             ),
             "method_note": "SimCLR: Gaussian-noise augmentation pairs + PCA encoder proxy",
-        }
-
-    # ── BYOL: EMA teacher-student, prediction consistency ──────────────────
-    elif model_type == "byol":
-        pca = _PCA(n_components=min(latent_dim, n_feat, n_samples - 1), random_state=42)
-        online = pca.fit_transform(X)  # online encoder
-
-        # EMA target: blend online with noise-augmented version
-        ema_decay = 0.99
-        target = ema_decay * online + (1 - ema_decay) * (
-            online + rng.randn(*online.shape) * 0.05
-        )
-
-        # Prediction error (online → target)
-        pred_err = float(np.mean((online - target) ** 2))
-
-        # Consistency: 1 - normalised RMSE
-        pred_rmse = float(
-            np.sqrt(np.mean((online - target) ** 2)) / (np.std(online) + 1e-8)
-        )
-        consistency = float(max(0.0, 1.0 - pred_rmse))
-
-        labels = KMeans(
-            n_clusters=int(hp.get("n_clusters", 5)), random_state=21, n_init=10
-        ).fit_predict(online)
-        sil = float(silhouette_score(online, labels, sample_size=min(500, n_samples)))
-
-        metrics = {
-            "byol_prediction_consistency": round(consistency, 4),
-            "ema_prediction_mse": round(pred_err, 6),
-            "silhouette": round(sil, 4),
-            "n_components_learned": int(pca.n_components_),
-            "cumulative_variance_explained": round(
-                float(pca.explained_variance_ratio_.sum()), 4
-            ),
-            "method_note": "BYOL: EMA teacher-student consistency on PCA encoder proxy",
         }
 
     # ── MAE: masked feature reconstruction ─────────────────────────────────
@@ -998,6 +969,14 @@ def _run_statistical(
     feat_df = df.select_dtypes(include=[np.number])
     if feat_df.empty:
         raise ValueError("No numeric features after preprocessing.")
+
+    # Impute NaNs so diversity/abundance calculations don't crash
+    feat_df = feat_df.dropna(axis=1, how="all")
+    if feat_df.isnull().any().any():
+        feat_df = feat_df.fillna(feat_df.median(numeric_only=True))
+    # Keep df rows aligned with feat_df
+    df = df.loc[feat_df.index].reset_index(drop=True)
+    feat_df = feat_df.reset_index(drop=True)
 
     metrics: dict[str, Any] = {}
 

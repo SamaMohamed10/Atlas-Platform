@@ -157,7 +157,7 @@ class PipelineItem(BaseModel):
     name: str
     model_type: str | None = None
     hyperparameters: dict[str, Any] | None = None
-    operations_queue: list[str] | None = None
+    operations_queue: list[Any] | None = None
 
 
 class SaveOrRunRequest(BaseModel):
@@ -172,7 +172,7 @@ class SaveOrRunRequest(BaseModel):
         description="Optional name for the experiment to run. Requires `pipeline_name` and `data_id` to run.",
     )
     data_id: int | None = Field(default=None)
-    preprocessing_steps: list[str] = Field(default_factory=list)
+    preprocessing_steps: list[Any] = Field(default_factory=list)
     model_category: str | None = Field(default=None)
     model_type: str | None = Field(default=None)
     is_public: bool = Field(default=False)

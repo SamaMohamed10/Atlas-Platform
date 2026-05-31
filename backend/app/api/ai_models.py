@@ -78,7 +78,7 @@ async def train_unsupervised(
     summary="Train a self-supervised representation learning model on a microbiome dataset",
     description=(
         "Accepts a CSV file path and a model type "
-        "(simclr | byol | mae | ts2vec | cpc | tstcc | cdcc), "
+        "(simclr | mae | ts2vec | cpc | tstcc | cdcc), "
         "learns representations without labels, persists results to the database, "
         "and returns model-specific quality metrics including silhouette score. "
         "Pass 'label_column' in parameters to enable a linear probe evaluation. "

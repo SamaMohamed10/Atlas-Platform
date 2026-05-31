@@ -136,8 +136,6 @@ function buildMetricRows(metrics: ExperimentMetrics, _cat: string): MetricRow[] 
   // ── Self-supervised ────────────────────────────────────────────────────────
   push('contrastive_alignment',      'Contrastive Alignment',      ex('contrastive_alignment'),      'SimCLR: cosine similarity between augmented view pairs. Higher = better.',   '[-1, 1]', Activity,   'high');
   push('representation_uniformity',  'Representation Uniformity',  ex('representation_uniformity'),  'SimCLR: spread of embeddings on hypersphere. Less negative = more uniform.',  '[-∞, 0]', Sigma,      null);
-  push('byol_prediction_consistency','Prediction Consistency',      ex('byol_prediction_consistency'),'BYOL: how consistently online encoder predicts EMA target.',                  '[0, 1]',  Activity,   'high');
-  push('ema_prediction_mse',         'EMA Prediction MSE',         ex('ema_prediction_mse'),         'BYOL: mean squared error between online and target embeddings.',              '[0, ∞]',  BarChart3,  'low');
   push('masked_reconstruction_mse',  'Masked Recon. MSE',          ex('masked_reconstruction_mse'),  'MAE: reconstruction error on 50%-masked features only.',                      '[0, ∞]',  Activity,   'low');
   push('masked_reconstruction_mae',  'Masked Recon. MAE',          ex('masked_reconstruction_mae'),  'MAE: mean absolute error on masked positions.',                               '[0, ∞]',  Activity,   'low');
   push('reconstruction_r2',          'Reconstruction R²',          ex('reconstruction_r2'),           'MAE: fraction of masked variance explained by reconstruction.',               '[0, 1]',  BarChart3,  'high');
@@ -369,9 +367,6 @@ function InsightsPanel({ exp }: { exp: ExperimentItem }) {
   // SSL insights
   const align = extra['contrastive_alignment'];
   if (align != null) insights.push({ icon: '🔗', color: Number(align) > 0.7 ? 'emerald' : 'cyan', text: `SimCLR alignment score ${Number(align).toFixed(3)}: augmented views of the same sample are ${Number(align) > 0.7 ? 'strongly' : 'moderately'} similar in embedding space.` });
-
-  const byolCons = extra['byol_prediction_consistency'];
-  if (byolCons != null) insights.push({ icon: '🔁', color: Number(byolCons) > 0.9 ? 'emerald' : 'cyan', text: `BYOL consistency ${Number(byolCons).toFixed(3)}: the encoder ${Number(byolCons) > 0.9 ? 'reliably' : 'somewhat'} predicts EMA targets — representations are ${Number(byolCons) > 0.9 ? 'stable' : 'still training'}.` });
 
   const nceAcc = extra['cpc_nce_accuracy'];
   if (nceAcc != null) insights.push({ icon: '🎰', color: Number(nceAcc) > 0.5 ? 'emerald' : 'amber', text: `CPC correctly identifies ${(Number(nceAcc)*100).toFixed(1)}% of target samples from context. ${Number(nceAcc) > 0.5 ? 'The temporal structure is learnable.' : 'Consider longer context windows.'}` });
