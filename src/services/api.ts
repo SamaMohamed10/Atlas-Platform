@@ -216,6 +216,7 @@ export type ExperimentItem = {
   metrics: ExperimentMetrics;
   created_at: string;
   duration_seconds: number | null;
+  data_id?: number | null;
 };
 
 export type PipelineItem = {
