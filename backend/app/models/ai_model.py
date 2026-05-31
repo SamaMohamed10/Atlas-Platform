@@ -8,7 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
 if TYPE_CHECKING:
-    from app.models.pipeline import Pipeline
+    from app.models.experiment import Experiment
 
 
 class AIModel(Base):
@@ -42,4 +42,4 @@ class AIModel(Base):
     # Accuracy shortcut column for quick queries / sorting
     accuracy: Mapped[float | None] = mapped_column(Float, nullable=True)
 
-    pipelines: Mapped[list[Pipeline]] = relationship("Pipeline", back_populates="ai_model")
+    experiments: Mapped[list[Experiment]] = relationship("Experiment", back_populates="ai_model")

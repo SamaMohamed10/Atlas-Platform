@@ -10,7 +10,7 @@ from app.core.database import Base
 if TYPE_CHECKING:
     from app.models.company import Company
     from app.models.data import Data
-    from app.models.pipeline import Pipeline
+    from app.models.experiment import Experiment
 
 
 class Scientist(Base):
@@ -24,4 +24,4 @@ class Scientist(Base):
 
     company: Mapped[Company | None] = relationship("Company", back_populates="scientists")
     data_records: Mapped[list[Data]] = relationship("Data", back_populates="scientist")
-    pipelines: Mapped[list[Pipeline]] = relationship("Pipeline", back_populates="scientist")
+    experiments: Mapped[list[Experiment]] = relationship("Experiment", back_populates="scientist")

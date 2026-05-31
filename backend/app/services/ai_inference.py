@@ -34,7 +34,6 @@ from app.domain.ai_model import (
     is_self_supervised,
     is_unsupervised,
 )
-from app.domain.pipeline import PipelineTriggerResponse
 from app.models.ai_model import AIModel
 from app.repositories.data import DataRepository
 from app.repositories.ai_models import AIModelRepository
@@ -101,12 +100,12 @@ async def _resolve_to_temp_csv(
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-async def trigger_cross_sectional_pipeline(file_path: str) -> PipelineTriggerResponse:
-    return PipelineTriggerResponse(
-        status="queued",
-        message="Cross-sectional pipeline accepted for processing.",
-        file_path=file_path,
-    )
+async def trigger_cross_sectional_pipeline(file_path: str) -> dict[str, str]:
+    return {
+        "status": "queued",
+        "message": "Cross-sectional pipeline accepted for processing.",
+        "file_path": file_path,
+    }
 
 
 # ──────────────────────────────────────────────────────────────────────────────

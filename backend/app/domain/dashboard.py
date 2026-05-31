@@ -5,8 +5,6 @@ class DashboardExperimentSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     experiment_id: int
-    pipeline_id: int
-    pipeline_name: str
     experiment_name: str
     is_public: bool
     status: str

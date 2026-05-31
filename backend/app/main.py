@@ -13,8 +13,8 @@ if __name__ == "__main__":
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.dashboard import router as dashboard_router
+from app.api.experiments import router as experiments_router
 from app.api.mlflow import router as mlflow_router
-from app.api.pipelines import router as pipelines_router
 from app.api.ingestion import router as ingestion_router
 from app.core.database import Base, engine
 from app.api.ai_models import router as ai_models_router
@@ -61,7 +61,7 @@ app.include_router(auth_router)
 app.include_router(chat_router)
 app.include_router(dashboard_router)
 app.include_router(mlflow_router)
-app.include_router(pipelines_router)
+app.include_router(experiments_router)
 app.include_router(ingestion_router)
 app.include_router(ai_models_router)
 app.include_router(statistical_models_router)

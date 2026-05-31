@@ -18,7 +18,7 @@ def parse_results(raw: str | None) -> dict:
 
 def dict_to_metrics(data: dict) -> "ExperimentMetrics":
     # Local import to avoid circular references at module import time
-    from app.domain.pipeline import ExperimentMetrics
+    from app.domain.experiments import ExperimentMetrics
 
     named = {
         "accuracy",
@@ -64,18 +64,14 @@ async def list_public_experiments(
     summaries = []
     for experiment in experiments:
         data = parse_results(experiment.results)
-        pipeline = experiment.pipeline
-        scientist = pipeline.scientist if pipeline and pipeline.scientist else None
         summaries.append(
             PublicExperimentSummary(
                 experiment_id=experiment.id,
-                pipeline_id=experiment.pipeline_id,
-                pipeline_name=pipeline.name if pipeline else f"Pipeline {experiment.pipeline_id}",
                 experiment_name=experiment.name or data.get("experiment_name") or f"Experiment {experiment.id}",
-                owner_name=scientist.full_name if scientist else "Unknown",
+                owner_name=experiment.scientist.full_name if experiment.scientist else "Unknown",
                 is_public=experiment.is_public,
                 status=data.get("status", "unknown"),
-                model_type=data.get("model_type", experiment.results_type),
+                model_type=data.get("model_type", experiment.model_used or experiment.results_type),
                 model_category=data.get("model_category", ""),
                 preprocessing_steps=data.get("preprocessing_steps", []),
                 metrics=dict_to_metrics(data.get("metrics", {})),

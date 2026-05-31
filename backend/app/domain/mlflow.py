@@ -1,14 +1,12 @@
 from pydantic import BaseModel, ConfigDict
 
-from app.domain.pipeline import ExperimentMetrics
+from app.domain.experiments import ExperimentMetrics
 
 
 class PublicExperimentSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     experiment_id: int
-    pipeline_id: int
-    pipeline_name: str
     experiment_name: str
     owner_name: str
     is_public: bool

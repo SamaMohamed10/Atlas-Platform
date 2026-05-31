@@ -5,7 +5,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from app.models.experiment import Experiment
-from app.models.pipeline import Pipeline
 from app.repositories.base import BaseRepository
 
 
@@ -16,13 +15,21 @@ class ExperimentRepository(BaseRepository[Experiment]):
     async def list_by_scientist(self, scientist_id: int) -> list[Experiment]:
         stmt = (
             select(Experiment)
-            .join(Pipeline, Experiment.pipeline_id == Pipeline.id)
-            .options(joinedload(Experiment.pipeline))
-            .where(Pipeline.scientist_id == scientist_id)
+            .where(Experiment.scientist_id == scientist_id)
             .order_by(Experiment.id.desc())
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def get_by_name(self, scientist_id: int, name: str) -> Experiment | None:
+        stmt = (
+            select(Experiment)
+            .where(Experiment.scientist_id == scientist_id)
+            .where(Experiment.name == name)
+            .limit(1)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
 
     async def list_public(
         self,
@@ -33,31 +40,26 @@ class ExperimentRepository(BaseRepository[Experiment]):
     ) -> list[Experiment]:
         stmt = (
             select(Experiment)
-            .join(Pipeline, Experiment.pipeline_id == Pipeline.id)
-            .options(joinedload(Experiment.pipeline).joinedload(Pipeline.scientist))
+            .options(joinedload(Experiment.scientist))
             .where(Experiment.is_public.is_(True))
             .order_by(Experiment.id.desc())
             .offset(offset)
             .limit(limit)
         )
         if exclude_scientist_id is not None:
-            stmt = stmt.where(Pipeline.scientist_id != exclude_scientist_id)
+            stmt = stmt.where(Experiment.scientist_id != exclude_scientist_id)
         result = await self.session.execute(stmt)
-        return list(result.unique().scalars().all())
+        return list(result.scalars().all())
 
     async def count_public(self, *, exclude_scientist_id: int | None = None) -> int:
         stmt = (
             select(func.count(Experiment.id))
-            .join(Pipeline, Experiment.pipeline_id == Pipeline.id)
             .where(Experiment.is_public.is_(True))
         )
         if exclude_scientist_id is not None:
-            stmt = stmt.where(Pipeline.scientist_id != exclude_scientist_id)
+            stmt = stmt.where(Experiment.scientist_id != exclude_scientist_id)
         result = await self.session.execute(stmt)
         return int(result.scalar_one() or 0)
-
-    async def list_by_pipeline_id(self, pipeline_id: int) -> list[Experiment]:
-        return await self.list_filtered(Experiment.pipeline_id == pipeline_id, offset=0, limit=10_000)
 
     async def list_by_data_id(self, data_id: int) -> list[Experiment]:
         return await self.list_filtered(Experiment.data_id == data_id, offset=0, limit=10_000)
@@ -66,7 +68,7 @@ class ExperimentRepository(BaseRepository[Experiment]):
         stmt = (
             select(Experiment)
             .where(Experiment.id.in_(experiment_ids))
-            .options(joinedload(Experiment.pipeline))
+            .options(joinedload(Experiment.scientist))
         )
         result = await self.session.execute(stmt)
-        return list(result.unique().scalars().all())
+        return list(result.scalars().all())
