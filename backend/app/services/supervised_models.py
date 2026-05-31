@@ -27,6 +27,7 @@ from sklearn.metrics import (
     classification_report,
     f1_score,
     roc_auc_score,
+    confusion_matrix,
 )
 from sklearn.model_selection import train_test_split
 from sklearn.neural_network import MLPClassifier
@@ -138,10 +139,15 @@ def _compute_metrics(
         y_test, y_pred, target_names=list(le.classes_.astype(str)), output_dict=True
     )
 
+    cm = confusion_matrix(y_test, y_pred)
+    class_names = list(le.classes_.astype(str))
+
     metrics: dict[str, Any] = {
         "accuracy": accuracy,
         "f1_weighted": f1,
         "classification_report": report,
+        "confusion_matrix": cm.tolist(),
+        "class_names": class_names,
     }
 
     # ROC-AUC (only when probabilities are available)

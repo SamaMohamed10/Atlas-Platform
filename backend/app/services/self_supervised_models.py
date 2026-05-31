@@ -504,6 +504,7 @@ def train_mae(
         "latent_dim": latent_dim,
         "n_iter": int(model.n_iter_),
         "loss": float(model.loss_),
+        "loss_curve": [float(x) for x in model.loss_curve_],
         "architecture": list(hidden_layer_sizes),
         **_embedding_stats(Z),
     }
