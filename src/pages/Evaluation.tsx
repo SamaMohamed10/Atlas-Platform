@@ -9,6 +9,10 @@ import {
   AlertCircle, CheckCircle, BarChart3, ArrowUpRight,
   Target, Activity, Sigma, Layers,
 } from 'lucide-react';
+import {
+  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer,
+  ScatterChart, Scatter, Legend
+} from 'recharts';
 import { cn } from '../utils/cn';
 import { getState, loadExperiments, useAppStore } from '../store/appStore';
 import { fetchDatasets, fetchExperiment, fetchPipeline } from '../services/api';
@@ -124,6 +128,7 @@ function buildMetricRows(metrics: ExperimentMetrics, _cat: string): MetricRow[] 
   push('nmi',               'NMI',                metrics.nmi,               'Normalised Mutual Information between clusters and labels.',        '[0, 1]',  Sigma,      'high');
   push('calinski_harabasz', 'Calinski-Harabász',  metrics.calinski_harabasz, 'Between-cluster / within-cluster dispersion. Higher = tighter.',   '[0, ∞]',  BarChart3,  'high');
   push('davies_bouldin',    'Davies-Bouldin',      metrics.davies_bouldin,   'Avg inter-cluster similarity. Lower = more separated.',            '[0, ∞]',  BarChart3,  'low');
+  push('dunn_index',        'Dunn Index',         ex('dunn_index'),          'Min inter-cluster distance / max intra-cluster distance. Higher = better.', '[0, ∞]',  Target,     'high');
 
   // ── Extra scalars from unsupervised trainers ────────────────────────────────
   push('inertia',           'K-Means Inertia',    ex('inertia'),           'Sum of squared distances to centres. Lower = tighter clusters.',   '[0, ∞]',  BarChart3,  'low');
@@ -182,6 +187,129 @@ const gradeStyle = {
   fair:      { bar: 'bg-amber-400',   text: 'text-amber-400',   label: 'Fair' },
   neutral:   { bar: 'bg-slate-600',   text: 'text-slate-400',   label: '' },
 };
+
+// ── Metric visualization ──────────────────────────────────────────────────────
+
+function TrainingLossChart({ extra }: { extra: Record<string, any> }) {
+  let lossKey = '';
+  let lossData: number[] = [];
+
+  if (Array.isArray(extra.loss_curve)) {
+    lossKey = 'Loss Curve';
+    lossData = extra.loss_curve;
+  } else if (Array.isArray(extra.contrastive_loss_per_epoch)) {
+    lossKey = 'Contrastive Loss';
+    lossData = extra.contrastive_loss_per_epoch;
+  } else if (Array.isArray(extra.info_nce_loss_per_epoch)) {
+    lossKey = 'InfoNCE Loss';
+    lossData = extra.info_nce_loss_per_epoch;
+  } else if (Array.isArray(extra.masked_loss_per_epoch)) {
+    lossKey = 'Masked Recon Loss';
+    lossData = extra.masked_loss_per_epoch;
+  }
+
+  if (lossData.length === 0) return null;
+
+  const chartData = lossData.map((val, idx) => ({ epoch: idx + 1, loss: val }));
+
+  return (
+    <Card className="p-5 mb-6 bg-slate-900/40 border-slate-800/70">
+      <div className="flex items-center gap-2 mb-4">
+        <Activity size={16} className="text-cyan-400" />
+        <p className="text-sm font-bold text-slate-200">Training Loss Progression</p>
+      </div>
+      <div className="h-64 w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={chartData} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
+            <CartesianGrid stroke="#334155" strokeDasharray="3 3" vertical={false} />
+            <XAxis dataKey="epoch" stroke="#64748b" fontSize={11} tickLine={false} axisLine={false} />
+            <YAxis stroke="#64748b" fontSize={11} tickLine={false} axisLine={false} domain={['auto', 'auto']} />
+            <RechartsTooltip 
+              contentStyle={{ backgroundColor: '#0f172a', borderColor: '#1e293b', borderRadius: '8px' }}
+              itemStyle={{ color: '#22d3ee' }}
+              labelStyle={{ color: '#94a3b8', fontSize: '12px' }}
+            />
+            <Line type="monotone" dataKey="loss" name={lossKey} stroke="#06b6d4" strokeWidth={2} dot={false} activeDot={{ r: 4 }} />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="mt-4 p-3 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 leading-relaxed text-center">
+        The chart above visualizes the model's loss curve during training. A steadily decreasing curve indicates that the model is learning successfully over time.
+      </div>
+    </Card>
+  );
+}
+
+function EmbeddingScatterChart({ extra }: { extra: Record<string, any> }) {
+  const rawData = extra.scatter_data;
+  if (!Array.isArray(rawData) || rawData.length === 0) return null;
+
+  // Group data by label so that we can have separate Scatters, or we can use a single Scatter with custom colors per Cell.
+  const groups = useMemo(() => {
+    const map: Record<string, typeof rawData> = {};
+    for (const pt of rawData) {
+      const lbl = pt.label ?? 'Unknown';
+      if (!map[lbl]) {
+        map[lbl] = [];
+      }
+      map[lbl].push(pt);
+    }
+    return map;
+  }, [rawData]);
+
+  const colors = [
+    '#22d3ee', // Cyan
+    '#a855f7', // Purple
+    '#f43f5e', // Rose
+    '#10b981', // Emerald
+    '#f59e0b', // Amber
+    '#3b82f6', // Blue
+    '#ec4899', // Pink
+    '#14b8a6', // Teal
+    '#6366f1', // Indigo
+    '#84cc16', // Lime
+  ];
+
+  const groupNames = Object.keys(groups);
+
+  return (
+    <Card className="p-5 mb-6 bg-slate-900/40 border-slate-800/70">
+      <div className="flex items-center gap-2 mb-4">
+        <Activity size={16} className="text-cyan-400" />
+        <p className="text-sm font-bold text-slate-200">2D Projection / Embedding Space</p>
+      </div>
+      <div className="h-80 w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          <ScatterChart margin={{ top: 20, right: 20, bottom: 20, left: 0 }}>
+            <CartesianGrid stroke="#334155" strokeDasharray="3 3" vertical={true} />
+            <XAxis type="number" dataKey="x" name="Dimension 1" stroke="#64748b" fontSize={11} tickLine={false} axisLine={false} domain={['auto', 'auto']} />
+            <YAxis type="number" dataKey="y" name="Dimension 2" stroke="#64748b" fontSize={11} tickLine={false} axisLine={false} domain={['auto', 'auto']} />
+            <RechartsTooltip
+              cursor={{ strokeDasharray: '3 3' }}
+              contentStyle={{ backgroundColor: '#0f172a', borderColor: '#1e293b', borderRadius: '8px' }}
+              itemStyle={{ color: '#22d3ee' }}
+              labelStyle={{ color: '#94a3b8', fontSize: '12px' }}
+              formatter={(value: any, name: any) => [typeof value === 'number' ? value.toFixed(4) : value, name]}
+            />
+            {groupNames.map((groupName, index) => (
+              <Scatter
+                key={groupName}
+                name={groupName}
+                data={groups[groupName]}
+                fill={colors[index % colors.length]}
+                shape="circle"
+              />
+            ))}
+            <Legend verticalAlign="bottom" height={36} wrapperStyle={{ fontSize: '11px', color: '#94a3b8', paddingTop: '10px' }} />
+          </ScatterChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="mt-4 p-3 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 leading-relaxed text-center">
+        This scatter plot visualizes the dataset in 2D space generated by the dimensionality reduction model. Points are colored based on their classification label or source metadata, letting you check how well samples cluster or separate.
+      </div>
+    </Card>
+  );
+}
 
 // ── Metric card ───────────────────────────────────────────────────────────────
 
@@ -260,6 +388,7 @@ function ExportModal({
               <Badge variant="muted">{exp.status}</Badge>
             </div>
           </Card>
+
 
           <Card className="p-4">
             <p className="text-xs text-slate-500 mb-2">Preprocessing Pipeline</p>
@@ -427,7 +556,7 @@ function InsightsPanel({ exp }: { exp: ExperimentItem }) {
 
   return (
     <Card className="p-5">
-      <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-4">
+      <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-4 flex items-center gap-2">
         💡 Insights & Interpretation
       </p>
       <div className="space-y-3">
@@ -854,26 +983,53 @@ export function Evaluation() {
             )}
 
             {/* Metrics */}
-            {metricRows.length > 0 ? (
-              <div>
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-wider">Evaluation Metrics</h3>
-                  <Badge variant="muted">{metricRows.length} metrics</Badge>
+            {(() => {
+              const hasLossCurve = detailExp.metrics.extra && (
+                Array.isArray(detailExp.metrics.extra.loss_curve) ||
+                Array.isArray(detailExp.metrics.extra.contrastive_loss_per_epoch) ||
+                Array.isArray(detailExp.metrics.extra.info_nce_loss_per_epoch) ||
+                Array.isArray(detailExp.metrics.extra.masked_loss_per_epoch)
+              );
+              const hasScatterData = detailExp.metrics.extra && Array.isArray(detailExp.metrics.extra.scatter_data) && detailExp.metrics.extra.scatter_data.length > 0;
+              const hasMetricsOrVisuals = metricRows.length > 0 || hasLossCurve || hasScatterData;
+
+              if (!hasMetricsOrVisuals) {
+                return (
+                  <Card className="p-8 text-center">
+                    <p className="text-slate-500 text-sm mb-1">No metrics available</p>
+                    <p className="text-xs text-slate-600">
+                      {detailExp.status === 'failed'
+                        ? 'This experiment failed — check the pipeline configuration and try again.'
+                        : 'Metrics will appear here once the experiment completes.'}
+                    </p>
+                  </Card>
+                );
+              }
+
+              return (
+                <div>
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-sm font-semibold text-slate-400 uppercase tracking-wider">Evaluation Metrics</h3>
+                    <Badge variant="muted">
+                      {metricRows.length > 0 
+                        ? `${metricRows.length} metrics` 
+                        : hasScatterData 
+                          ? '2D Projection' 
+                          : 'Training Loss'}
+                    </Badge>
+                  </div>
+                  
+                  <TrainingLossChart extra={detailExp.metrics.extra ?? {}} />
+                  <EmbeddingScatterChart extra={detailExp.metrics.extra ?? {}} />
+                  
+                  {metricRows.length > 0 && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                      {metricRows.map(row => <MetricCard key={row.key} row={row} />)}
+                    </div>
+                  )}
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                  {metricRows.map(row => <MetricCard key={row.key} row={row} />)}
-                </div>
-              </div>
-            ) : (
-              <Card className="p-8 text-center">
-                <p className="text-slate-500 text-sm mb-1">No metrics available</p>
-                <p className="text-xs text-slate-600">
-                  {detailExp.status === 'failed'
-                    ? 'This experiment failed — check the pipeline configuration and try again.'
-                    : 'Metrics will appear here once the experiment completes.'}
-                </p>
-              </Card>
-            )}
+              );
+            })()}
 
             {/* Insights panel */}
             <InsightsPanel exp={detailExp} />

@@ -409,7 +409,7 @@ def _dispatch(
         return _run_supervised(tmp_path, mt, hp, target_column, full_df)
 
     if cat in ("unsupervised",) or mt in _UNSUPERVISED:
-        return _run_unsupervised(tmp_path, mt, hp, "unsupervised")
+        return _run_unsupervised(tmp_path, mt, hp, "unsupervised", target_column, full_df)
 
     if cat == "self_supervised" or mt in _SELF_SUP:
         return _run_self_supervised(tmp_path, mt, hp, full_df)
@@ -676,8 +676,16 @@ def _run_unsupervised(
     model_type: str,
     hp: dict[str, Any],
     category: str,
+    target_column: str | None = None,
+    full_df: pd.DataFrame | None = None,
 ) -> tuple[dict[str, Any], str]:
     from app.services.unsupervised_models import run_unsupervised_training
+
+    y_true = None
+    if full_df is not None:
+        resolved = _resolve_target(full_df, target_column or hp.get("target_column"))
+        if resolved:
+            y_true = full_df[resolved].values
 
     model_params: dict[str, Any] = {}
     if model_type == "kmeans":
@@ -688,14 +696,14 @@ def _run_unsupervised(
         model_params["n_components"] = int(hp.get("n_components", 2))
 
     try:
-        result = run_unsupervised_training(model_type, tmp_path, model_params or None)
+        result = run_unsupervised_training(model_type, tmp_path, model_params or None, y_true=y_true)
         return dict(result.metrics), category
     except Exception as exc:
         logger.warning(
             "Unsupervised '%s' failed: %s — falling back to kmeans", model_type, exc
         )
         result = run_unsupervised_training(
-            "kmeans", tmp_path, {"n_clusters": int(hp.get("n_clusters", 5))}
+            "kmeans", tmp_path, {"n_clusters": int(hp.get("n_clusters", 5))}, y_true=y_true
         )
         return dict(result.metrics), category
 

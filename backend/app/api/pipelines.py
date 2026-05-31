@@ -876,8 +876,8 @@ def _dict_to_metrics(d: dict) -> ExperimentMetrics:
     for k, v in d.items():
         if k in _named or k == "error":
             continue
-        # Only include JSON-safe scalar types in extra (skip nested dicts/lists for now)
-        if isinstance(v, (int, float, str, bool)):
+        # Only include JSON-safe scalar/list types in extra
+        if isinstance(v, (int, float, str, bool, list)):
             extra[k] = v
         elif isinstance(v, dict):
             # Keep dict entries (e.g. shannon_by_group, top_variable_taxa) as-is

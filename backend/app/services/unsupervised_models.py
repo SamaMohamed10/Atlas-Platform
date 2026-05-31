@@ -31,6 +31,9 @@ from sklearn.metrics import (
     calinski_harabasz_score,
     davies_bouldin_score,
     silhouette_score,
+    adjusted_rand_score,
+    normalized_mutual_info_score,
+    pairwise_distances,
 )
 from sklearn.neural_network import MLPRegressor
 from sklearn.preprocessing import StandardScaler
@@ -87,7 +90,54 @@ def _load_features(file_path: str) -> tuple[np.ndarray, list[str]]:
     return X.values, list(X.columns)
 
 
-def _cluster_quality(X_scaled: np.ndarray, labels: np.ndarray) -> dict[str, Any]:
+def _dunn_index(X: np.ndarray, labels: np.ndarray) -> float:
+    """Compute the Dunn Index.
+    
+    Dunn Index = min(inter-cluster distance) / max(intra-cluster distance)
+    A higher Dunn index indicates better clustering (dense and well-separated).
+    """
+    try:
+        clusters = set(labels)
+        if len(clusters) < 2:
+            return 0.0
+            
+        max_intra = 0.0
+        # Calculate max intra-cluster distance
+        for c in clusters:
+            pts = X[labels == c]
+            if len(pts) > 1:
+                # To avoid OOM, if a cluster has > 1000 points, take a random sample
+                if len(pts) > 1000:
+                    pts = pts[np.random.choice(len(pts), 1000, replace=False)]
+                dists = pairwise_distances(pts)
+                max_intra = max(max_intra, dists.max())
+                
+        if max_intra == 0:
+            return 0.0
+            
+        # Calculate min inter-cluster distance
+        min_inter = float('inf')
+        cluster_list = list(clusters)
+        for i in range(len(cluster_list)):
+            pts_i = X[labels == cluster_list[i]]
+            if len(pts_i) > 1000:
+                pts_i = pts_i[np.random.choice(len(pts_i), 1000, replace=False)]
+            for j in range(i + 1, len(cluster_list)):
+                pts_j = X[labels == cluster_list[j]]
+                if len(pts_j) > 1000:
+                    pts_j = pts_j[np.random.choice(len(pts_j), 1000, replace=False)]
+                
+                # Minimum distance between any point in i and any point in j
+                dists = pairwise_distances(pts_i, pts_j)
+                min_inter = min(min_inter, dists.min())
+                
+        return float(min_inter / max_intra)
+    except Exception as e:
+        logger.warning(f"Failed to calculate Dunn Index: {e}")
+        return 0.0
+
+
+def _cluster_quality(X_scaled: np.ndarray, labels: np.ndarray, y_true: np.ndarray | None = None) -> dict[str, Any]:
     """Return cluster-quality metrics; gracefully skip when undefined."""
     unique = set(labels) - {-1}  # DBSCAN marks noise as -1
     n_clusters = len(unique)
@@ -117,12 +167,65 @@ def _cluster_quality(X_scaled: np.ndarray, labels: np.ndarray) -> dict[str, Any]
         metrics["davies_bouldin_score"] = float(davies_bouldin_score(X_valid, y_valid))
     except Exception:
         pass
+    try:
+        metrics["dunn_index"] = _dunn_index(X_valid, y_valid)
+    except Exception:
+        pass
+
+    if y_true is not None:
+        y_true_valid = y_true[mask]
+        # Filter out NaN/Unknowns from ground truth if needed
+        valid_idx = pd.notna(y_true_valid) & (y_true_valid != 'Unknown')
+        if valid_idx.sum() > 0:
+            yt_clean = y_true_valid[valid_idx]
+            yp_clean = y_valid[valid_idx]
+            if len(set(yt_clean)) >= 2:
+                try:
+                    metrics["ari"] = float(adjusted_rand_score(yt_clean, yp_clean))
+                    metrics["nmi"] = float(normalized_mutual_info_score(yt_clean, yp_clean))
+                except Exception:
+                    pass
 
     noise_count = int(np.sum(labels == -1))
     if noise_count:
         metrics["noise_points"] = noise_count
 
     return metrics
+
+
+def _generate_scatter_data(embedding: np.ndarray, y_true: np.ndarray | None = None) -> list[dict[str, Any]]:
+    """Helper to generate downsampled 2D scatter data for PCA and UMAP."""
+    n_samples = embedding.shape[0]
+    if n_samples == 0:
+        return []
+
+    max_pts = 1000
+    if n_samples > max_pts:
+        rng = np.random.RandomState(42)
+        indices = rng.choice(n_samples, max_pts, replace=False)
+    else:
+        indices = np.arange(n_samples)
+
+    scatter_data = []
+    for idx in indices:
+        x_val = float(embedding[idx, 0])
+        y_val = float(embedding[idx, 1]) if embedding.shape[1] > 1 else 0.0
+        label_val = "Unknown"
+        if y_true is not None and idx < len(y_true):
+            raw_lbl = y_true[idx]
+            if pd.isna(raw_lbl):
+                label_val = "Unknown"
+            else:
+                if isinstance(raw_lbl, (int, float, np.integer, np.floating)):
+                    if isinstance(raw_lbl, (float, np.floating)) and np.isnan(raw_lbl):
+                        label_val = "Unknown"
+                    else:
+                        label_val = str(raw_lbl)
+                else:
+                    label_val = str(raw_lbl)
+        scatter_data.append({"x": x_val, "y": y_val, "label": label_val})
+
+    return scatter_data
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -141,6 +244,7 @@ DEFAULT_KMEANS_PARAMS: dict[str, Any] = {
 def train_kmeans(
     file_path: str,
     params: dict[str, Any] | None = None,
+    y_true: np.ndarray | None = None,
 ) -> TrainingResult:
     logger.info("Training K-Means | file=%s", file_path)
     hp = {**DEFAULT_KMEANS_PARAMS, **(params or {})}
@@ -152,7 +256,7 @@ def train_kmeans(
     model = KMeans(**hp)
     labels = model.fit_predict(X)
 
-    metrics = _cluster_quality(X, labels)
+    metrics = _cluster_quality(X, labels, y_true)
     metrics["inertia"] = float(model.inertia_)
     metrics["n_iter"] = int(model.n_iter_)
 
@@ -183,6 +287,7 @@ DEFAULT_DBSCAN_PARAMS: dict[str, Any] = {
 def train_dbscan(
     file_path: str,
     params: dict[str, Any] | None = None,
+    y_true: np.ndarray | None = None,
 ) -> TrainingResult:
     logger.info("Training DBSCAN | file=%s", file_path)
     hp = {**DEFAULT_DBSCAN_PARAMS, **(params or {})}
@@ -194,7 +299,7 @@ def train_dbscan(
     model = DBSCAN(**hp)
     labels = model.fit_predict(X)
 
-    metrics = _cluster_quality(X, labels)
+    metrics = _cluster_quality(X, labels, y_true)
 
     logger.info("DBSCAN done | clusters=%d", metrics.get("n_clusters_found", 0))
     return TrainingResult(
@@ -219,6 +324,7 @@ DEFAULT_HIERARCHICAL_PARAMS: dict[str, Any] = {
 def train_hierarchical(
     file_path: str,
     params: dict[str, Any] | None = None,
+    y_true: np.ndarray | None = None,
 ) -> TrainingResult:
     logger.info("Training Hierarchical Clustering | file=%s", file_path)
     hp = {**DEFAULT_HIERARCHICAL_PARAMS, **(params or {})}
@@ -230,7 +336,7 @@ def train_hierarchical(
     model = AgglomerativeClustering(**hp)
     labels = model.fit_predict(X)
 
-    metrics = _cluster_quality(X, labels)
+    metrics = _cluster_quality(X, labels, y_true)
     metrics["n_leaves"] = int(model.n_leaves_)
     metrics["n_connected_components"] = int(model.n_connected_components_)
 
@@ -256,6 +362,7 @@ DEFAULT_PCA_PARAMS: dict[str, Any] = {
 def train_pca(
     file_path: str,
     params: dict[str, Any] | None = None,
+    y_true: np.ndarray | None = None,
 ) -> TrainingResult:
     logger.info("Training PCA | file=%s", file_path)
     hp = {**DEFAULT_PCA_PARAMS, **(params or {})}
@@ -273,6 +380,7 @@ def train_pca(
         "explained_variance_ratio": [float(v) for v in explained],
         "cumulative_variance_explained": float(explained.sum()),
         "embedding_shape": list(embedding.shape),
+        "scatter_data": _generate_scatter_data(embedding, y_true),
     }
 
     logger.info(
@@ -304,6 +412,7 @@ DEFAULT_UMAP_PARAMS: dict[str, Any] = {
 def train_umap(
     file_path: str,
     params: dict[str, Any] | None = None,
+    y_true: np.ndarray | None = None,
 ) -> TrainingResult:
     if not _UMAP_AVAILABLE:
         raise RuntimeError("umap-learn is not installed. Run: pip install umap-learn")
@@ -323,6 +432,7 @@ def train_umap(
         "n_neighbors": hp["n_neighbors"],
         "min_dist": hp["min_dist"],
         "embedding_shape": list(embedding.shape),
+        "scatter_data": _generate_scatter_data(embedding, y_true),
     }
 
     logger.info("UMAP done | embedding shape=%s", embedding.shape)
@@ -356,6 +466,7 @@ DEFAULT_AE_PARAMS: dict[str, Any] = {
 def train_autoencoder(
     file_path: str,
     params: dict[str, Any] | None = None,
+    y_true: np.ndarray | None = None,
 ) -> TrainingResult:
     logger.info("Training Autoencoder | file=%s", file_path)
     hp = {**DEFAULT_AE_PARAMS, **(params or {})}
@@ -398,8 +509,9 @@ def train_autoencoder(
         "reconstruction_mae": mae,
         "latent_dim": latent_dim,
         "n_features": n_features,
-        "n_iter": int(model.n_iter_),
+        "n_iterations": int(model.n_iter_),
         "loss": float(model.loss_),
+        "loss_curve": [float(x) for x in model.loss_curve_],
         "architecture": list(hidden_layer_sizes),
     }
 
@@ -434,6 +546,7 @@ def run_unsupervised_training(
     model_type: str,
     file_path: str,
     params: dict[str, Any] | None = None,
+    y_true: np.ndarray | None = None,
 ) -> TrainingResult:
     """Dispatch to the right unsupervised trainer based on *model_type*."""
     trainer = _TRAINERS.get(model_type)
@@ -442,4 +555,4 @@ def run_unsupervised_training(
         raise ValueError(
             f"Unknown unsupervised model_type '{model_type}'. Supported: {supported}"
         )
-    return trainer(file_path, params)
+    return trainer(file_path, params, y_true)

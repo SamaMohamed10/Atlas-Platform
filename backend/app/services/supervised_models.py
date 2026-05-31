@@ -354,6 +354,7 @@ def train_neural_network(
     mlp: MLPClassifier = clf["model"]
     metrics["n_iterations"] = int(mlp.n_iter_)
     metrics["loss"] = float(mlp.loss_)
+    metrics["loss_curve"] = [float(x) for x in mlp.loss_curve_]
     metrics["n_layers"] = mlp.n_layers_
 
     logger.info("NN training complete | accuracy=%.4f", metrics["accuracy"])
