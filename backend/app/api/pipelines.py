@@ -18,6 +18,10 @@ import logging
 import time
 from datetime import datetime, timezone
 
+from sqlalchemy import func as sa_func
+
+from sqlalchemy.orm import selectinload as sa_selectinload
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -463,6 +467,7 @@ async def list_experiments(
                 metrics=_dict_to_metrics(data.get("metrics", {})),
                 created_at=data.get("created_at", ""),
                 duration_seconds=data.get("duration_seconds"),
+                data_id=exp.data_id,
             )
         )
 
@@ -844,6 +849,7 @@ def _experiment_to_item(exp: Experiment) -> ExperimentListItem:
         metrics=_dict_to_metrics(data.get("metrics", {})),
         created_at=data.get("created_at", ""),
         duration_seconds=data.get("duration_seconds"),
+        data_id=exp.data_id,
     )
 
 

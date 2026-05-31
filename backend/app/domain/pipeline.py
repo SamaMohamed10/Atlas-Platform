@@ -140,6 +140,7 @@ class ExperimentListItem(BaseModel):
     metrics: ExperimentMetrics
     created_at: str
     duration_seconds: float | None = None
+    data_id: int | None = None
 
 
 class ExperimentListResponse(BaseModel):

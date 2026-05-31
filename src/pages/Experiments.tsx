@@ -4,6 +4,7 @@ import { PageLayout } from '../components/layout/PageLayout';
 import { Card } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
+import ConfirmDialog from '../components/ui/ConfirmDialog';
 import {
   FlaskConical,
   Plus,
@@ -17,9 +18,12 @@ import {
   Maximize2,
   Bot,
   X,
+  Pencil,
+  Trash2,
+  ArrowRight,
 } from 'lucide-react';
 import { getState, loadExperiments, useAppStore } from '../store/appStore';
-import { chatAboutExperiment, fetchPublicExperiments } from '../services/api';
+import { chatAboutExperiment, fetchPublicExperiments, deleteExperiment as apiDeleteExperiment } from '../services/api';
 import type { ExperimentItem, PublicExperimentItem } from '../services/api';
 import { PublicExperimentsPanel, type ExperimentCard as PublicExperimentCard } from '../components/mlflow/PublicExperimentsPanel';
 import { cn } from '../utils/cn';
@@ -42,6 +46,10 @@ type UserExperimentCard = {
   visibility: ExperimentVisibility;
   description: string;
   tags: string[];
+  pipelineId: number;
+  dataId?: number | null;
+  modelCategory: string;
+  preprocessingSteps: (string | any)[];
 };
 
 type AttachableExperimentCard = UserExperimentCard | PublicExperimentCard;
@@ -136,7 +144,7 @@ function publicCardFromExperiment(exp: PublicExperimentItem): PublicExperimentCa
   const tags = [exp.owner_name, exp.pipeline_name, exp.model_type, exp.model_category, ...exp.preprocessing_steps]
     .filter(Boolean)
     .map(tag => String(tag).replace(/_/g, ' '));
-  const steps = exp.preprocessing_steps.map(step => (typeof step === 'string' ? step : String(step.type ?? JSON.stringify(step))));
+  const steps = exp.preprocessing_steps.map(step => (typeof step === 'string' ? step : String((step as any).type ?? JSON.stringify(step))));
 
   return {
     id: String(exp.experiment_id),
@@ -194,7 +202,58 @@ export function Experiments() {
   const [draggingAssistant, setDraggingAssistant] = useState(false);
   const assistantDrag = useRef({ offsetX: 0, offsetY: 0, moved: false });
 
+  // Delete experiment state
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [deleteTargetName, setDeleteTargetName] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  // Toast state
+  const [toasts, setToasts] = useState<{ id: string; message: string; type: 'success' | 'error' | 'info' }[]>([]);
+  const addToast = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
+    const id = Math.random().toString(36).substring(2, 9);
+    setToasts(prev => [...prev, { id, message, type }]);
+    setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 4000);
+  };
+
   useEffect(() => { void loadExperiments(); }, []);
+
+  // Load public experiments
+  const loadPublicExperimentPage = async (page: number, reset = false) => {
+    setPublicLoading(true);
+    setPublicError(null);
+    try {
+      const data = await fetchPublicExperiments(page, publicPageSize);
+      const cards = data.experiments.map(publicCardFromExperiment);
+      if (reset) {
+        setPublicExperiments(cards);
+      } else {
+        setPublicExperiments(prev => [...prev, ...cards]);
+      }
+      setPublicPage(data.page);
+      setPublicTotal(data.total);
+      setPublicHasMore(data.has_more);
+    } catch (err) {
+      setPublicError(err instanceof Error ? err.message : 'Failed to load public experiments.');
+    } finally {
+      setPublicLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'public' && publicExperiments.length === 0 && !publicLoading) {
+      void loadPublicExperimentPage(1, true);
+    }
+  }, [activeTab]);
+
+  const filteredPublicExperiments = useMemo(() => {
+    const q = publicQuery.trim().toLowerCase();
+    return publicExperiments.filter(exp => {
+      const matchesQuery = !q || [exp.name, exp.owner, exp.description, exp.model, exp.tags.join(' ')].some(v => v.toLowerCase().includes(q));
+      const matchesStatus = publicStatus === 'all' ? true : exp.status === publicStatus;
+      return matchesQuery && matchesStatus;
+    });
+  }, [publicExperiments, publicQuery, publicStatus]);
 
   useEffect(() => {
     if (!resizingChat) return;
@@ -260,6 +319,10 @@ export function Experiments() {
       description: 'Private run from your workspace timeline.',
       tags: [exp.model_category, exp.model_type, ...exp.preprocessing_steps.map(s => typeof s === 'string' ? s : s.type)]
         .map(tag => tag.replace(/_/g, ' ')),
+      pipelineId: exp.pipeline_id,
+      dataId: exp.data_id,
+      modelCategory: exp.model_category,
+      preprocessingSteps: exp.preprocessing_steps,
     }))
   ), [experiments]);
 
@@ -343,6 +406,37 @@ export function Experiments() {
       loadPublicExperimentPage(1, true),
     ]);
     setRefreshing(false);
+  };
+
+  const handleDeleteExperiment = async () => {
+    if (!deleteTargetId) return;
+    setDeleteBusy(true);
+    try {
+      await apiDeleteExperiment(Number(deleteTargetId));
+      setDeleteConfirmOpen(false);
+      setDeleteTargetId(null);
+      addToast(`Experiment "${deleteTargetName}" deleted successfully.`, 'success');
+      void loadExperiments();
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : 'Failed to delete experiment.', 'error');
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const handleEditExperiment = (expId: string) => {
+    navigate(`/pipeline?edit=${expId}`);
+  };
+
+  const handleApplyPipeline = (exp: PublicExperimentCard) => {
+    // Extract step types from the public experiment
+    const stepTypes = exp.steps.map(s => typeof s === 'string' ? s : String(s));
+    const params = new URLSearchParams();
+    params.set('fromPublic', '1');
+    params.set('steps', encodeURIComponent(JSON.stringify(stepTypes)));
+    if (exp.templateLabel) params.set('modelCategory', exp.templateLabel.replace(/ /g, '_'));
+    if (exp.model) params.set('modelType', exp.model);
+    navigate(`/pipeline?${params.toString()}`);
   };
 
   const showUserEmpty = !experimentsLoading && !experimentsError && userExperiments.length === 0;
@@ -481,17 +575,44 @@ export function Experiments() {
                             </div>
                             <p className="text-xs text-slate-600 mt-1">{exp.description}</p>
                           </div>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            icon={attachedIds.includes(exp.id) ? <Minus size={14} /> : <Plus size={14} />}
-                            onClick={event => {
-                              event.stopPropagation();
-                              toggleAttach(exp.id);
-                            }}
-                          >
-                            {attachedIds.includes(exp.id) ? 'Detach' : 'Attach'}
-                          </Button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              icon={attachedIds.includes(exp.id) ? <Minus size={14} /> : <Plus size={14} />}
+                              onClick={event => {
+                                event.stopPropagation();
+                                toggleAttach(exp.id);
+                              }}
+                            >
+                              {attachedIds.includes(exp.id) ? 'Detach' : 'Attach'}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              icon={<Pencil size={13} />}
+                              onClick={event => {
+                                event.stopPropagation();
+                                handleEditExperiment(exp.id);
+                              }}
+                            >
+                              Edit
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              icon={<Trash2 size={13} />}
+                              onClick={event => {
+                                event.stopPropagation();
+                                setDeleteTargetId(exp.id);
+                                setDeleteTargetName(exp.name);
+                                setDeleteConfirmOpen(true);
+                              }}
+                              className="text-rose-400 hover:text-rose-300 hover:bg-rose-500/10"
+                            >
+                              Delete
+                            </Button>
+                          </div>
                         </div>
                         <div className="flex flex-wrap gap-1 mt-3">
                           {exp.tags.map(tag => (
@@ -561,6 +682,24 @@ export function Experiments() {
                     <option value="failed">Failed</option>
                   </select>
                 </div>
+
+                {publicLoading && publicExperiments.length === 0 && (
+                  <div className="flex items-center gap-2 text-slate-500 text-xs py-6 justify-center">
+                    <Loader2 size={14} className="animate-spin" />
+                    Loading public experiments...
+                  </div>
+                )}
+
+                {publicError && !publicLoading && (
+                  <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 flex items-center gap-2">
+                    <AlertCircle size={14} className="shrink-0" />
+                    {publicError}
+                    <button className="ml-auto text-rose-200/80 hover:text-rose-100 underline" onClick={() => loadPublicExperimentPage(1, true)}>
+                      Retry
+                    </button>
+                  </div>
+                )}
+
                 <div className="space-y-3">
                   {filteredPublicExperiments.map(exp => (
                     <Card key={exp.id} className="p-4 border-slate-800/80">
@@ -584,11 +723,12 @@ export function Experiments() {
                             {attachedIds.includes(exp.id) ? 'Detach' : 'Attach'}
                           </Button>
                           <Button
-                            variant={savedTemplates.includes(exp.id) ? 'primary' : 'outline'}
+                            variant="outline"
                             size="sm"
-                            onClick={() => toggleSave(exp.id)}
+                            icon={<ArrowRight size={13} />}
+                            onClick={() => handleApplyPipeline(exp)}
                           >
-                            {savedTemplates.includes(exp.id) ? 'Saved' : 'Save for me'}
+                            Apply Pipeline
                           </Button>
                         </div>
                       </div>
@@ -600,18 +740,20 @@ export function Experiments() {
                           <Badge variant="cyan" className="text-[9px] px-1.5 py-0.5">{exp.templateLabel}</Badge>
                         )}
                       </div>
-                      {exp.metrics.length > 0 ? (
-                        <div className="grid grid-cols-3 gap-2 mt-3">
-                          {exp.metrics.map(metric => (
-                            <div key={metric.label} className="bg-slate-900/60 rounded-lg px-2 py-1.5 text-center">
-                              <p className="text-[9px] text-slate-600">{metric.label}</p>
-                              <p className="text-xs font-bold text-blue-400">{metric.value == null ? '--' : metric.value.toFixed(2)}</p>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="text-[10px] text-slate-600 mt-3">No metrics yet</p>
-                      )}
+                      {exp.metrics ? (() => {
+                        const metricEntries = Object.entries(exp.metrics).filter(([k, v]) => k !== 'extra' && v != null && !isNaN(Number(v)));
+                        if (metricEntries.length === 0) return <p className="text-[10px] text-slate-600 mt-3">No metrics yet</p>;
+                        return (
+                          <div className="grid grid-cols-3 gap-2 mt-3">
+                            {metricEntries.slice(0, 3).map(([key, value]) => (
+                              <div key={key} className="bg-slate-900/60 rounded-lg px-2 py-1.5 text-center">
+                                <p className="text-[9px] text-slate-600">{key.replace(/_/g, ' ')}</p>
+                                <p className="text-xs font-bold text-blue-400">{Number(value).toFixed(4)}</p>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })() : <p className="text-[10px] text-slate-600 mt-3">No metrics yet</p>}
                       <div className="flex items-center justify-between mt-3 text-[10px] text-slate-600">
                         <span>{fmtDateShort(exp.createdAt)}</span>
                         <span>{exp.duration ?? 'Active run'}</span>
@@ -619,10 +761,19 @@ export function Experiments() {
                     </Card>
                   ))}
 
-                  {filteredPublicExperiments.length === 0 && (
+                  {filteredPublicExperiments.length === 0 && !publicLoading && (
                     <div className="text-center py-10 text-slate-600">
                       <FlaskConical size={36} className="mx-auto mb-3 opacity-30" />
                       <p className="text-sm">No public experiments match your search</p>
+                    </div>
+                  )}
+
+                  {publicHasMore && filteredPublicExperiments.length > 0 && (
+                    <div className="pt-1 flex justify-center">
+                      <Button variant="outline" size="sm" onClick={() => loadPublicExperimentPage(publicPage + 1)} disabled={publicLoading}
+                        icon={publicLoading ? <Loader2 size={12} className="animate-spin" /> : undefined}>
+                        {publicLoading ? 'Loading more' : `Load more page ${publicPage + 1}`}
+                      </Button>
                     </div>
                   )}
                 </div>
@@ -700,7 +851,6 @@ export function Experiments() {
                       <div className="text-xs text-slate-300 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2">
                         I can summarize attached experiments, compare runs, or draft a pipeline preset.
                       </div>
-                      <div className="text-xs text-slate-600">Try: “Compare ARI across attached experiments.”</div>
                     </>
                   ) : (
                     <div className={`space-y-2 ${chatMessagesHeight} overflow-auto pr-1`}>
@@ -790,9 +940,7 @@ export function Experiments() {
 
                 <div className="flex-1 min-h-60 space-y-2 overflow-auto pr-1">
                   {chatMessages.length === 0 ? (
-                    <div className="text-xs text-slate-500">
-                      Try: “Compare ARI across attached experiments.”
-                    </div>
+                    null
                   ) : (
                     chatMessages.map(message => (
                       <div
@@ -846,6 +994,18 @@ export function Experiments() {
         </div>
       </div>
 
+      {/* Delete confirmation dialog */}
+      <ConfirmDialog
+        open={deleteConfirmOpen}
+        title="Delete Experiment"
+        description={`Are you sure you want to permanently delete "${deleteTargetName}"? This action cannot be undone.`}
+        confirmLabel="Delete"
+        danger
+        onClose={() => { setDeleteConfirmOpen(false); setDeleteTargetId(null); }}
+        onConfirm={handleDeleteExperiment}
+      />
+
+      {/* Floating assistant button */}
       <button
         type="button"
         onMouseDown={event => {
@@ -872,6 +1032,24 @@ export function Experiments() {
       >
         <Bot size={18} />
       </button>
+
+      {/* Toast container */}
+      <div className="fixed bottom-5 right-5 z-[100] flex flex-col gap-2.5 max-w-sm w-full pointer-events-none">
+        {toasts.map(toast => (
+          <div key={toast.id} className={cn(
+            'px-4 py-3 rounded-xl border text-xs font-semibold shadow-2xl flex items-center gap-2.5 pointer-events-auto transition-all',
+            toast.type === 'error' ? 'bg-rose-950/90 border-rose-500/30 text-rose-200' :
+            toast.type === 'success' ? 'bg-emerald-950/90 border-emerald-500/30 text-emerald-200' :
+            'bg-slate-950/90 border-slate-800 text-slate-200'
+          )}>
+            {toast.type === 'error' && <AlertCircle size={14} className="text-rose-400 shrink-0" />}
+            {toast.type === 'success' && <CheckCircle size={14} className="text-emerald-400 shrink-0" />}
+            <span className="flex-1 leading-snug">{toast.message}</span>
+            <button onClick={() => setToasts(prev => prev.filter(t => t.id !== toast.id))}
+              className="text-slate-500 hover:text-slate-300 p-0.5 rounded cursor-pointer shrink-0">&times;</button>
+          </div>
+        ))}
+      </div>
     </PageLayout>
   );
 }
