@@ -224,7 +224,7 @@ export type PipelineItem = {
   name: string;
   model_type: string | null;
   hyperparameters: Record<string, unknown> | null;
-  operations_queue: string[] | null;
+  operations_queue: (string | Record<string, unknown>)[] | null;
 };
 
 export type PipelineDetailResponse = {

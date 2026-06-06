@@ -231,10 +231,15 @@ async def run_experiment(
         request.experiment_name,
     )
     if existing is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Experiment name '{request.experiment_name}' already exists.",
-        )
+        # Check if it has any active experiments. If not, we can safely drop it.
+        remaining = await experiment_repo.list_by_pipeline_id(existing.id)
+        if not remaining:
+            await pipeline_repo.delete(existing)
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Experiment name '{request.experiment_name}' already exists in your workspace.",
+            )
 
     # 3. Create pipeline record
     pipeline = Pipeline(
@@ -597,6 +602,11 @@ async def delete_experiment(
         raise HTTPException(status_code=403, detail="You cannot delete an experiment that does not belong to you.")
 
     await experiment_repo.delete(exp)
+
+    # Clean up the pipeline if no other experiments use it
+    remaining = await experiment_repo.list_by_pipeline_id(pipeline.id)
+    if not remaining:
+        await pipeline_repo.delete(pipeline)
 
 
 @router.get(

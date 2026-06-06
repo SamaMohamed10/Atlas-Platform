@@ -24,7 +24,7 @@ function getStepLabel(step: any): string {
   if (typeof step === 'string') {
     return step.replace(/_/g, ' ');
   }
-  const type = step?.type || '';
+  const type = typeof step?.type === 'string' ? step.type : '';
   const params = step?.params || {};
   switch (type) {
     case 'rarefaction':
@@ -91,6 +91,57 @@ function pickValue(source: Record<string, unknown>, keys: string[]): unknown {
     if (value != null && value !== '') return value;
   }
   return null;
+}
+
+const EMPTY_METRICS: ExperimentMetrics = {
+  accuracy: null,
+  f1_weighted: null,
+  roc_auc: null,
+  silhouette: null,
+  ari: null,
+  nmi: null,
+  calinski_harabasz: null,
+  davies_bouldin: null,
+  extra: null,
+};
+
+function normalizeExperiment(exp: ExperimentItem): ExperimentItem {
+  const metrics = exp.metrics ?? EMPTY_METRICS;
+  const extra = metrics.extra && typeof metrics.extra === 'object' && !Array.isArray(metrics.extra)
+    ? metrics.extra
+    : null;
+
+  return {
+    ...exp,
+    model_type: exp.model_type ?? '',
+    model_category: exp.model_category ?? '',
+    preprocessing_steps: Array.isArray(exp.preprocessing_steps) ? exp.preprocessing_steps : [],
+    metrics: {
+      ...EMPTY_METRICS,
+      ...metrics,
+      extra,
+    },
+  };
+}
+
+function normalizePipelineDetail(detail: PipelineDetailResponse): PipelineDetailResponse {
+  const rawPipeline = (detail as any).pipeline ?? {};
+  const hyperparameters = rawPipeline.hyperparameters && typeof rawPipeline.hyperparameters === 'object' && !Array.isArray(rawPipeline.hyperparameters)
+    ? rawPipeline.hyperparameters
+    : null;
+
+  return {
+    pipeline: {
+      pipeline_id: Number(rawPipeline.pipeline_id) || 0,
+      name: typeof rawPipeline.name === 'string' ? rawPipeline.name : '',
+      model_type: typeof rawPipeline.model_type === 'string' ? rawPipeline.model_type : null,
+      hyperparameters,
+      operations_queue: Array.isArray(rawPipeline.operations_queue) ? rawPipeline.operations_queue : [],
+    },
+    experiments: Array.isArray((detail as any).experiments)
+      ? (detail as any).experiments.map(normalizeExperiment)
+      : [],
+  };
 }
 
 type MetricRow = {
@@ -269,10 +320,10 @@ function TrainingLossChart({ extra }: { extra: Record<string, any> }) {
 
 function EmbeddingScatterChart({ extra }: { extra: Record<string, any> }) {
   const rawData = extra.scatter_data;
-  if (!Array.isArray(rawData) || rawData.length === 0) return null;
 
   // Group data by label so that we can have separate Scatters, or we can use a single Scatter with custom colors per Cell.
   const groups = useMemo(() => {
+    if (!Array.isArray(rawData) || rawData.length === 0) return {};
     const map: Record<string, typeof rawData> = {};
     for (const pt of rawData) {
       const lbl = pt.label ?? 'Unknown';
@@ -283,6 +334,8 @@ function EmbeddingScatterChart({ extra }: { extra: Record<string, any> }) {
     }
     return map;
   }, [rawData]);
+
+  if (!Array.isArray(rawData) || rawData.length === 0) return null;
 
   const colors = [
     '#22d3ee', // Cyan
@@ -435,9 +488,9 @@ function ConfusionMatrixHeatmap({ extra }: { extra: Record<string, any> }) {
 
 function ClassificationReportChart({ extra }: { extra: Record<string, any> }) {
   const report = extra.classification_report;
-  if (!report || typeof report !== 'object') return null;
 
   const data = useMemo(() => {
+    if (!report || typeof report !== 'object') return [];
     return Object.entries(report)
       .filter(([key]) => key !== 'accuracy' && key !== 'macro avg' && key !== 'weighted avg')
       .map(([className, val]: [string, any]) => ({
@@ -448,6 +501,7 @@ function ClassificationReportChart({ extra }: { extra: Record<string, any> }) {
       }));
   }, [report]);
 
+  if (!report || typeof report !== 'object') return null;
   if (data.length === 0) return null;
 
   return (
@@ -486,9 +540,9 @@ function ClassificationReportChart({ extra }: { extra: Record<string, any> }) {
 
 function FeatureImportanceChart({ extra }: { extra: Record<string, any> }) {
   const topFeatures = extra.top_features;
-  if (!topFeatures || typeof topFeatures !== 'object') return null;
 
   const data = useMemo(() => {
+    if (!topFeatures || typeof topFeatures !== 'object') return [];
     return Object.entries(topFeatures)
       .map(([feature, val]) => ({
         name: feature,
@@ -498,6 +552,7 @@ function FeatureImportanceChart({ extra }: { extra: Record<string, any> }) {
       .slice(0, 10);
   }, [topFeatures]);
 
+  if (!topFeatures || typeof topFeatures !== 'object') return null;
   if (data.length === 0) return null;
 
   return (
@@ -815,7 +870,8 @@ export function Evaluation() {
 
   const params = new URLSearchParams(location.search);
   const experimentIdParam = params.get('experiment');
-  const initialId = experimentIdParam ? Number(experimentIdParam) : null;
+  const routeExperimentId = experimentIdParam ? Number(experimentIdParam) : null;
+  const initialId = routeExperimentId && Number.isFinite(routeExperimentId) ? routeExperimentId : null;
 
   const { experiments, experimentsLoading } = getState();
 
@@ -838,6 +894,12 @@ export function Evaluation() {
     }
   }, []);
 
+  useEffect(() => {
+    if (initialId) {
+      setSelectedId(initialId);
+    }
+  }, [initialId]);
+
   // Auto-select first experiment if none selected
   useEffect(() => {
     if (!selectedId && experiments.length > 0) {
@@ -851,14 +913,14 @@ export function Evaluation() {
 
     // Try local store first (instant)
     const local = experiments.find(e => e.experiment_id === selectedId) ?? null;
-    if (local) setDetailExp(local);
+    if (local) setDetailExp(normalizeExperiment(local));
 
     // Always re-fetch from server for accuracy
     setDetailLoading(true);
     setDetailError(null);
     fetchExperiment(selectedId)
       .then(exp => {
-        setDetailExp(exp);
+        setDetailExp(normalizeExperiment(exp));
         setDetailLoading(false);
       })
       .catch(err => {
@@ -884,7 +946,7 @@ export function Evaluation() {
     fetchPipeline(detailExp.pipeline_id)
       .then(res => {
         if (!active) return;
-        setPipelineDetail(res);
+        setPipelineDetail(normalizePipelineDetail(res));
         setPipelineLoading(false);
       })
       .catch(err => {
@@ -1124,8 +1186,8 @@ export function Evaluation() {
                       <p className="text-[11px] text-slate-500 mb-2">Operations Queue</p>
                       <div className="flex flex-wrap gap-2">
                         {pipelineDetail.pipeline.operations_queue.map((op, idx) => (
-                          <Badge key={`${op}-${idx}`} variant="muted" className="text-[10px]">
-                            {op.replace(/_/g, ' ')}
+                          <Badge key={`${typeof op === 'string' ? op : op?.id ?? op?.type ?? 'step'}-${idx}`} variant="muted" className="text-[10px]">
+                            {getStepLabel(op)}
                           </Badge>
                         ))}
                       </div>

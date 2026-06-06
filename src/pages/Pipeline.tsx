@@ -299,7 +299,6 @@ export function Pipeline() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [expNameDraft, setExpNameDraft] = useState('');
-  const [usedNames, setUsedNames] = useState<string[]>([]);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -316,8 +315,7 @@ export function Pipeline() {
     setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 4000);
   };
 
-  const expNameError = usedNames.some(n => n.toLowerCase() === expNameDraft.trim().toLowerCase())
-    ? 'Name already used in this session.' : '';
+  const expNameError = ''; // We rely completely on the backend check now
 
   const openRunModal = () => {
     setExpNameDraft(editingExperimentId ? editOriginalName : '');
@@ -335,7 +333,7 @@ export function Pipeline() {
       return;
     }
     if (!selectedDatasetId) {
-      setLocalError('Select a dataset first.');
+      addToast('Select a dataset first.', 'error');
       setModalOpen(false);
       return;
     }
@@ -363,13 +361,13 @@ export function Pipeline() {
         target_column: selectedCategoryId === 'supervised' ? targetColumn : undefined,
         is_public: modalIsPublic,
       });
-      setUsedNames(prev => [...prev, experimentName.trim()]);
       setModalOpen(false);
-      setSuccessMsg(`"${runRes.experiment_name}" ${runRes.status}. Redirecting…`);
+      addToast(`"${runRes.experiment_name}" ${runRes.status}. Redirecting…`, 'success');
       void loadExperiments();
-      setTimeout(() => navigate('/experiments'), 1600);
+      setTimeout(() => navigate(`/evaluation?experiment=${runRes.experiment_id}`), 1600);
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Operation failed.');
+      setLocalError(null);
+      addToast(err instanceof Error ? err.message : 'Operation failed.', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -467,18 +465,6 @@ export function Pipeline() {
           )}
         </Card>
 
-        {/* Status messages */}
-        {localError && (
-          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 flex items-center gap-3 text-xs text-rose-200">
-            <AlertCircle size={14} className="shrink-0" /> {localError}
-          </div>
-        )}
-        {successMsg && (
-          <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex items-center gap-3 text-xs text-emerald-200">
-            <CheckCircle size={14} className="shrink-0" /> {successMsg}
-          </div>
-        )}
-
         {/* Edit mode loading indicator */}
         {editLoading && (
           <div className="rounded-2xl border border-cyan-500/30 bg-cyan-500/10 p-4 flex items-center gap-3 text-xs text-cyan-200">
@@ -540,25 +526,29 @@ export function Pipeline() {
       <PreviewModal open={rawPreviewOpen} onClose={() => setRawPreviewOpen(false)} rawDatasetId={selectedDatasetId} />
 
       {/* Toast container */}
-      <div className="fixed bottom-5 right-5 z-[100] flex flex-col gap-2.5 max-w-sm w-full pointer-events-none">
-        {toasts.map(toast => (
-          <div key={toast.id} className={cn(
-            'px-4 py-3 rounded-xl border text-xs font-semibold shadow-2xl flex items-center gap-2.5 pointer-events-auto transition-all',
-            toast.type === 'error' ? 'bg-rose-950/90 border-rose-500/30 text-rose-200' :
-              toast.type === 'success' ? 'bg-emerald-950/90 border-emerald-500/30 text-emerald-200' :
-                toast.type === 'warning' ? 'bg-amber-950/90 border-amber-500/30 text-amber-200' :
-                  'bg-slate-950/90 border-slate-800 text-slate-200'
-          )}>
-            {toast.type === 'error' && <AlertCircle size={14} className="text-rose-400 shrink-0" />}
-            {toast.type === 'success' && <CheckCircle size={14} className="text-emerald-400 shrink-0" />}
-            {toast.type === 'warning' && <AlertCircle size={14} className="text-amber-400 shrink-0" />}
-            {toast.type === 'info' && <Info size={14} className="text-cyan-400 shrink-0" />}
-            <span className="flex-1 leading-snug">{toast.message}</span>
-            <button onClick={() => setToasts(prev => prev.filter(t => t.id !== toast.id))}
-              className="text-slate-500 hover:text-slate-300 p-0.5 rounded cursor-pointer shrink-0">&times;</button>
+      {toasts.length > 0 && (
+        <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-slate-950/40 backdrop-blur-sm pointer-events-auto px-4">
+          <div className="flex flex-col gap-3 w-full max-w-sm">
+            {toasts.map(toast => (
+              <div key={toast.id} className={cn(
+                'px-4 py-4 rounded-2xl border text-sm font-semibold shadow-2xl flex items-center gap-3',
+                toast.type === 'error' ? 'bg-rose-950/90 border-rose-500/50 text-rose-200' :
+                  toast.type === 'success' ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200' :
+                    toast.type === 'warning' ? 'bg-amber-950/90 border-amber-500/50 text-amber-200' :
+                      'bg-slate-900 border-slate-700 text-slate-200'
+              )}>
+                {toast.type === 'error' && <AlertCircle size={18} className="text-rose-400 shrink-0" />}
+                {toast.type === 'success' && <CheckCircle size={18} className="text-emerald-400 shrink-0" />}
+                {toast.type === 'warning' && <AlertCircle size={18} className="text-amber-400 shrink-0" />}
+                {toast.type === 'info' && <Info size={18} className="text-cyan-400 shrink-0" />}
+                <span className="flex-1 leading-snug text-center">{toast.message}</span>
+                <button onClick={() => setToasts(prev => prev.filter(t => t.id !== toast.id))}
+                  className="text-slate-500 hover:text-slate-300 p-1 rounded cursor-pointer shrink-0">&times;</button>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        </div>
+      )}
     </PageLayout>
   );
 }
