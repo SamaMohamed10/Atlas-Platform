@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageLayout } from '../components/layout/PageLayout';
 import { Card } from '../components/ui/Card';
@@ -21,12 +21,23 @@ import {
   Pencil,
   Trash2,
   ArrowRight,
+  History,
+  MessageSquare,
 } from 'lucide-react';
 import { getState, loadExperiments, useAppStore } from '../store/appStore';
 import { chatAboutExperiment, fetchPublicExperiments, deleteExperiment as apiDeleteExperiment } from '../services/api';
 import type { ExperimentItem, PublicExperimentItem } from '../services/api';
 import { PublicExperimentsPanel, type ExperimentCard as PublicExperimentCard } from '../components/mlflow/PublicExperimentsPanel';
 import { cn } from '../utils/cn';
+import {
+  loadChatHistory,
+  createThread,
+  appendMessage,
+  deleteThread,
+  setActiveThread,
+  formatThreadDate,
+  type ChatThread,
+} from '../store/chatHistoryStore';
 
 type FilterStatus = 'all' | 'completed' | 'running' | 'failed';
 type ExperimentVisibility = 'user' | 'public';
@@ -59,6 +70,7 @@ type ChatMessage = {
   role: 'user' | 'assistant';
   content: string;
   experimentId?: number | null;
+  timestamp?: number;
 };
 
 function fmtDateShort(iso: string) {
@@ -188,6 +200,10 @@ export function Experiments() {
   const [chatError, setChatError] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatMaximized, setChatMaximized] = useState(false);
+  const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
+  const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [historySearchQuery, setHistorySearchQuery] = useState('');
   const chatMessagesHeight = 'max-h-[250px]';
   const chatTextareaRows = 3;
   const [chatWidth, setChatWidth] = useState(380);
@@ -217,6 +233,82 @@ export function Experiments() {
   };
 
   useEffect(() => { void loadExperiments(); }, []);
+
+  // ─── Chat History Persistence ───────────────────────────────────────────────
+  const reloadChatHistory = useCallback(() => {
+    const state = loadChatHistory();
+    setChatThreads(state.threads);
+    return state;
+  }, []);
+
+  // Load chat history on mount
+  useEffect(() => {
+    const state = reloadChatHistory();
+    if (state.activeThreadId) {
+      setActiveThreadId(state.activeThreadId);
+      const thread = state.threads.find(t => t.id === state.activeThreadId);
+      if (thread) {
+        setChatMessages(thread.messages.map(m => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          experimentId: m.experimentId,
+          timestamp: m.timestamp,
+        })));
+      }
+    }
+  }, [reloadChatHistory]);
+
+  const handleNewThread = useCallback(() => {
+    const thread = createThread([]);
+    setActiveThreadId(thread.id);
+    setChatMessages([]);
+    setChatInput('');
+    setChatError(null);
+    reloadChatHistory();
+  }, [reloadChatHistory]);
+
+  const handleSwitchThread = useCallback((threadId: string) => {
+    setActiveThread(threadId);
+    setActiveThreadId(threadId);
+    const state = loadChatHistory();
+    const thread = state.threads.find(t => t.id === threadId);
+    if (thread) {
+      setChatMessages(thread.messages.map(m => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        experimentId: m.experimentId,
+        timestamp: m.timestamp,
+      })));
+    } else {
+      setChatMessages([]);
+    }
+    setChatError(null);
+  }, []);
+
+  const handleDeleteThread = useCallback((threadId: string) => {
+    deleteThread(threadId);
+    const state = reloadChatHistory();
+    if (activeThreadId === threadId) {
+      const next = state.threads[0];
+      if (next) {
+        handleSwitchThread(next.id);
+      } else {
+        setActiveThreadId(null);
+        setChatMessages([]);
+      }
+    }
+  }, [activeThreadId, reloadChatHistory, handleSwitchThread]);
+
+  const filteredChatThreads = useMemo(() => {
+    const q = historySearchQuery.trim().toLowerCase();
+    if (!q) return chatThreads;
+    return chatThreads.filter(t =>
+      t.title.toLowerCase().includes(q) ||
+      t.messages.some(m => m.content.toLowerCase().includes(q))
+    );
+  }, [chatThreads, historySearchQuery]);
 
   // Load public experiments
   const loadPublicExperimentPage = async (page: number, reset = false) => {
@@ -359,39 +451,64 @@ export function Experiments() {
     setAttachedIds(prev => (prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]));
   };
 
-  const makeMessageId = () => `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-
   const handleChatSend = async () => {
     const prompt = chatInput.trim();
     if (!prompt || chatBusy) return;
 
+    // Auto-create a thread if none is active
+    let threadId = activeThreadId;
+    if (!threadId) {
+      const thread = createThread(attachedExperimentIds);
+      threadId = thread.id;
+      setActiveThreadId(threadId);
+      reloadChatHistory();
+    }
+
     setChatError(null);
+
+    // Persist user message
+    const userMsg = appendMessage(threadId, {
+      role: 'user',
+      content: prompt,
+      experimentId: attachedExperimentIds.length > 0 ? attachedExperimentIds[0] : null,
+    });
     setChatMessages(prev => ([
       ...prev,
       {
-        id: makeMessageId(),
+        id: userMsg.id,
         role: 'user',
         content: prompt,
         experimentId: attachedExperimentIds.length > 0 ? attachedExperimentIds[0] : null,
+        timestamp: userMsg.timestamp,
       },
     ]));
     setChatInput('');
     setChatBusy(true);
+    reloadChatHistory();
 
     try {
       const response = await chatAboutExperiment({
         experiment_ids: attachedExperimentIds,
         prompt,
       });
+
+      // Persist assistant message
+      const assistantMsg = appendMessage(threadId, {
+        role: 'assistant',
+        content: response.answer,
+        experimentId: response.experiment_id,
+      });
       setChatMessages(prev => ([
         ...prev,
         {
-          id: makeMessageId(),
+          id: assistantMsg.id,
           role: 'assistant',
           content: response.answer,
           experimentId: response.experiment_id,
+          timestamp: assistantMsg.timestamp,
         },
       ]));
+      reloadChatHistory();
     } catch (err) {
       setChatError(err instanceof Error ? err.message : 'Chat request failed.');
     } finally {
@@ -801,7 +918,21 @@ export function Experiments() {
                     <p className="text-xs font-semibold uppercase tracking-widest text-slate-500">Atlas AI Assistant</p>
                     <p className="text-[11px] text-slate-600">Ask about experiments, public templates, or trends.</p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setChatHistoryOpen(prev => !prev)}
+                      className={cn(
+                        'w-7 h-7 rounded-lg flex items-center justify-center transition-colors',
+                        chatHistoryOpen
+                          ? 'text-cyan-300 bg-cyan-500/15 hover:bg-cyan-500/25'
+                          : 'text-slate-500 hover:text-slate-200 hover:bg-slate-800/70'
+                      )}
+                      aria-label="Toggle chat history"
+                      title="Chat history"
+                    >
+                      <History size={14} />
+                    </button>
                     <button
                       type="button"
                       onClick={() => setChatMaximized(true)}
@@ -813,6 +944,69 @@ export function Experiments() {
                     <Badge variant="muted">Beta</Badge>
                   </div>
                 </div>
+                {/* Chat History Drawer (inline, in side panel) */}
+                {chatHistoryOpen && (
+                  <div className="space-y-3 border border-slate-800 rounded-xl bg-slate-950/60 p-3 animate-in fade-in-0 slide-in-from-top-2 duration-200">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500 uppercase tracking-widest">
+                        <MessageSquare size={12} />
+                        Chat History
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleNewThread}
+                        className="flex items-center gap-1 text-[10px] text-cyan-400 hover:text-cyan-300 transition-colors"
+                      >
+                        <Plus size={11} />
+                        New Chat
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <Search size={12} className="absolute left-2.5 top-2 text-slate-600" />
+                      <input
+                        value={historySearchQuery}
+                        onChange={e => setHistorySearchQuery(e.target.value)}
+                        placeholder="Search chats..."
+                        className="w-full bg-slate-900/60 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-[11px] text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+                      />
+                    </div>
+                    <div className="space-y-1.5 max-h-[200px] overflow-auto pr-0.5">
+                      {filteredChatThreads.length === 0 ? (
+                        <p className="text-[11px] text-slate-600 text-center py-3">No chat history yet</p>
+                      ) : (
+                        filteredChatThreads.map(thread => (
+                          <div
+                            key={thread.id}
+                            className={cn(
+                              'group flex items-center gap-2 rounded-lg border px-2.5 py-2 cursor-pointer transition-colors',
+                              thread.id === activeThreadId
+                                ? 'border-cyan-500/30 bg-cyan-500/8'
+                                : 'border-slate-800/60 hover:border-slate-700 hover:bg-slate-900/50'
+                            )}
+                            onClick={() => handleSwitchThread(thread.id)}
+                          >
+                            <MessageSquare size={11} className={thread.id === activeThreadId ? 'text-cyan-400 shrink-0' : 'text-slate-600 shrink-0'} />
+                            <div className="flex-1 min-w-0">
+                              <p className="text-[11px] font-semibold text-slate-200 truncate">{thread.title}</p>
+                              <p className="text-[9px] text-slate-600">
+                                {thread.messages.length} messages · {formatThreadDate(thread.updatedAt)}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); handleDeleteThread(thread.id); }}
+                              className="w-5 h-5 rounded flex items-center justify-center text-slate-600 hover:text-rose-400 hover:bg-rose-500/10 opacity-0 group-hover:opacity-100 transition-all shrink-0"
+                              title="Delete chat"
+                            >
+                              <Trash2 size={10} />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-2">
                   <p className="text-[11px] text-slate-500">Attached experiments</p>
                   {attachedExperiments.length === 0 && (
@@ -904,13 +1098,81 @@ export function Experiments() {
           )}
           {chatMaximized && (
             <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-              <Card className="w-full max-w-4xl p-6 space-y-4 border-slate-800/80 shadow-xl shadow-slate-950/50">
-                <div className="flex items-start justify-between">
-                  <div>
-                    <h4 className="text-sm font-semibold text-slate-200">Atlas Copilot</h4>
-                    <p className="text-xs text-slate-600">Ask questions about attached experiments or general trends.</p>
+              <Card className="w-full max-w-5xl p-0 border-slate-800/80 shadow-xl shadow-slate-950/50 flex overflow-hidden" style={{ maxHeight: 'calc(100vh - 2rem)' }}>
+                {/* History Sidebar in Maximized View */}
+                <div className="w-72 border-r border-slate-800 bg-slate-950/60 flex flex-col shrink-0">
+                  <div className="p-4 border-b border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500 uppercase tracking-widest">
+                        <MessageSquare size={12} className="text-slate-400" />
+                        History
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleNewThread}
+                        className="flex items-center gap-1 text-[10px] font-semibold text-cyan-400 hover:text-cyan-300 bg-cyan-500/10 hover:bg-cyan-500/15 rounded-lg px-2 py-1 transition-colors"
+                      >
+                        <Plus size={11} />
+                        New Chat
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <Search size={12} className="absolute left-2.5 top-2 text-slate-600" />
+                      <input
+                        value={historySearchQuery}
+                        onChange={e => setHistorySearchQuery(e.target.value)}
+                        placeholder="Search chats..."
+                        className="w-full bg-slate-900/60 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-[11px] text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+                      />
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex-1 overflow-auto p-3 space-y-1.5">
+                    {filteredChatThreads.length === 0 ? (
+                      <div className="text-center py-8">
+                        <MessageSquare size={24} className="mx-auto mb-2 text-slate-700" />
+                        <p className="text-[11px] text-slate-600">No chat history yet</p>
+                        <p className="text-[10px] text-slate-700 mt-1">Start chatting to build your history</p>
+                      </div>
+                    ) : (
+                      filteredChatThreads.map(thread => (
+                        <div
+                          key={thread.id}
+                          className={cn(
+                            'group flex items-center gap-2 rounded-lg border px-3 py-2.5 cursor-pointer transition-all',
+                            thread.id === activeThreadId
+                              ? 'border-cyan-500/30 bg-cyan-500/8'
+                              : 'border-transparent hover:border-slate-800 hover:bg-slate-900/50'
+                          )}
+                          onClick={() => handleSwitchThread(thread.id)}
+                        >
+                          <MessageSquare size={12} className={thread.id === activeThreadId ? 'text-cyan-400 shrink-0' : 'text-slate-600 shrink-0'} />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-[11px] font-semibold text-slate-200 truncate">{thread.title}</p>
+                            <p className="text-[9px] text-slate-600 mt-0.5">
+                              {thread.messages.length} messages · {formatThreadDate(thread.updatedAt)}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); handleDeleteThread(thread.id); }}
+                            className="w-5 h-5 rounded flex items-center justify-center text-slate-600 hover:text-rose-400 hover:bg-rose-500/10 opacity-0 group-hover:opacity-100 transition-all shrink-0"
+                            title="Delete chat"
+                          >
+                            <Trash2 size={10} />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Main Chat Area in Maximized View */}
+                <div className="flex-1 flex flex-col p-6 min-w-0">
+                  <div className="flex items-start justify-between mb-4">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-200">Atlas Copilot</h4>
+                      <p className="text-xs text-slate-600">Ask questions about attached experiments or general trends.</p>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setChatMaximized(false)}
@@ -920,73 +1182,83 @@ export function Experiments() {
                       <X size={14} />
                     </button>
                   </div>
-                </div>
 
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                  <span className="uppercase tracking-widest text-[10px] text-slate-600">Context</span>
-                  {attachedExperiments.length === 0 ? (
-                    <span className="text-slate-600">No experiments attached. Use Attach on a run.</span>
-                  ) : (
-                    attachedExperiments.map(exp => (
-                      <span
-                        key={exp.id}
-                        className="px-2 py-0.5 rounded-full border border-slate-800 bg-slate-900/60 text-slate-300"
-                      >
-                        {exp.name}
-                      </span>
-                    ))
-                  )}
-                </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mb-4">
+                    <span className="uppercase tracking-widest text-[10px] text-slate-600">Context</span>
+                    {attachedExperiments.length === 0 ? (
+                      <span className="text-slate-600">No experiments attached. Use Attach on a run.</span>
+                    ) : (
+                      attachedExperiments.map(exp => (
+                        <span
+                          key={exp.id}
+                          className="px-2 py-0.5 rounded-full border border-slate-800 bg-slate-900/60 text-slate-300"
+                        >
+                          {exp.name}
+                        </span>
+                      ))
+                    )}
+                  </div>
 
-                <div className="flex-1 min-h-60 space-y-2 overflow-auto pr-1">
-                  {chatMessages.length === 0 ? (
-                    null
-                  ) : (
-                    chatMessages.map(message => (
-                      <div
-                        key={message.id}
-                        className={
-                          message.role === 'user'
-                            ? 'text-xs text-cyan-100 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-3 py-2'
-                            : 'text-xs text-slate-200 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2'
-                        }
-                      >
-                        {message.content}
+                  <div className="flex-1 min-h-60 space-y-2 overflow-auto pr-1 mb-4">
+                    {chatMessages.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center h-full text-center py-12">
+                        <Bot size={32} className="text-slate-700 mb-3" />
+                        <p className="text-xs text-slate-500">Start a conversation with Atlas AI</p>
+                        <p className="text-[10px] text-slate-700 mt-1">Attach experiments and ask questions about your data</p>
                       </div>
-                    ))
-                  )}
-                  {chatBusy && (
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <Loader2 size={12} className="animate-spin" />
-                      Thinking...
+                    ) : (
+                      chatMessages.map(message => (
+                        <div
+                          key={message.id}
+                          className={
+                            message.role === 'user'
+                              ? 'text-xs text-cyan-100 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-3 py-2'
+                              : 'text-xs text-slate-200 bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2'
+                          }
+                        >
+                          {message.content}
+                        </div>
+                      ))
+                    )}
+                    {chatBusy && (
+                      <div className="flex items-center gap-2 text-xs text-slate-500">
+                        <Loader2 size={12} className="animate-spin" />
+                        Thinking...
+                      </div>
+                    )}
+                  </div>
+
+                  {chatError && (
+                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 flex items-center gap-2 mb-3">
+                      <AlertCircle size={12} className="shrink-0" />
+                      {chatError}
                     </div>
                   )}
-                </div>
 
-                {chatError && (
-                  <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 flex items-center gap-2">
-                    <AlertCircle size={12} className="shrink-0" />
-                    {chatError}
+                  <div className="flex items-end gap-2">
+                    <textarea
+                      rows={3}
+                      value={chatInput}
+                      onChange={event => setChatInput(event.target.value)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter' && !event.shiftKey) {
+                          event.preventDefault();
+                          void handleChatSend();
+                        }
+                      }}
+                      placeholder="Ask Atlas AI Assistant about your experiments..."
+                      className="flex-1 resize-none bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+                    />
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={handleChatSend}
+                      disabled={chatBusy || chatInput.trim().length === 0}
+                      icon={chatBusy ? <Loader2 size={12} className="animate-spin" /> : undefined}
+                    >
+                      {chatBusy ? 'Sending' : 'Send'}
+                    </Button>
                   </div>
-                )}
-
-                <div className="flex items-end gap-2">
-                  <textarea
-                    rows={3}
-                    value={chatInput}
-                    onChange={event => setChatInput(event.target.value)}
-                    placeholder="Ask Atlas AI Assistant about your experiments..."
-                    className="flex-1 resize-none bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
-                  />
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={handleChatSend}
-                    disabled={chatBusy || chatInput.trim().length === 0}
-                    icon={chatBusy ? <Loader2 size={12} className="animate-spin" /> : undefined}
-                  >
-                    {chatBusy ? 'Sending' : 'Send'}
-                  </Button>
                 </div>
               </Card>
             </div>

@@ -9,7 +9,6 @@ import {
   FlaskConical,
   ChevronRight,
   LogOut,
-  Bot,
 } from 'lucide-react';
 
 type NavItem = {
@@ -36,12 +35,6 @@ const navItems: NavGroup[] = [
     group: 'EXPERIMENTS',
     items: [
       { path: '/experiments', label: 'Experiments', icon: FlaskConical },
-    ],
-  },
-  {
-    group: 'ASSISTANT',
-    items: [
-      { path: '/copilot', label: 'Atlas AI Assistant', icon: Bot },
     ],
   },
 ];

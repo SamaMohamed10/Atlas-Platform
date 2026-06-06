@@ -7,7 +7,6 @@ import { DataIngestion } from './pages/DataIngestion';
 import { Pipeline } from './pages/Pipeline';
 import { Evaluation } from './pages/Evaluation';
 import { Experiments } from './pages/Experiments';
-import { Copilot } from './pages/Copilot.tsx';
 import { SignIn } from './pages/SignIn';
 import { SignUp } from './pages/SignUp';
 import { getAccessTokenExpiryMs, refreshAuthSession, useAuthStore } from './store/authStore';
@@ -40,7 +39,7 @@ function AppShellBody() {
           <Route path="/models"      element={<Navigate to="/pipeline" replace />} />
           <Route path="/evaluation"  element={<Evaluation />} />
           <Route path="/experiments" element={<Experiments />} />
-          <Route path="/copilot"     element={<Copilot />} />
+          <Route path="/copilot"     element={<Navigate to="/experiments" replace />} />
           <Route path="*"            element={<Navigate to="/" replace />} />
         </Routes>
       </div>
