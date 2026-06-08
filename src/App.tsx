@@ -2,7 +2,8 @@ import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Sidebar } from './components/layout/Sidebar';
 import { LayoutProvider, useLayout } from './components/layout/LayoutContext';
-import { Home } from './pages/Home.tsx';
+import { Dashboard } from './pages/Dashboard';
+import { Home } from './pages/Home';
 import { DataIngestion } from './pages/DataIngestion';
 import { Pipeline } from './pages/Pipeline';
 import { Evaluation } from './pages/Evaluation';
@@ -31,7 +32,8 @@ function AppShellBody() {
         sidebarOpen ? 'lg:ml-64' : 'lg:ml-0'
       )}>
         <Routes>
-          <Route path="/"            element={<Navigate to="/home" replace />} />
+          <Route path="/"            element={<Navigate to="/dashboard" replace />} />
+          <Route path="/dashboard"   element={<Dashboard />} />
           <Route path="/home"        element={<Home />} />
           <Route path="/ingest"      element={<DataIngestion />} />
           <Route path="/pipeline"    element={<Pipeline />} />

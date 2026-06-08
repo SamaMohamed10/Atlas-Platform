@@ -5,6 +5,7 @@ import { signOutUser, useAuthStore } from '../../store/authStore';
 import { useLayout } from './LayoutContext';
 import {
   Home,
+  LayoutDashboard,
   Upload,
   FlaskConical,
   ChevronRight,
@@ -28,6 +29,7 @@ const navItems: NavGroup[] = [
     group: 'WORKSPACE',
     items: [
       { path: '/home', label: 'Home', icon: Home },
+      { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
       { path: '/ingest', label: 'Datasets', icon: Upload },
     ],
   },
