@@ -27,3 +27,33 @@ class ChatResponse(BaseModel):
     pipeline_id: int = Field(..., description="ID of the associated pipeline")
     experiment_ids: list[int] = Field(default_factory=list, description="IDs of all experiments included in the response context")
     pipeline_ids: list[int] = Field(default_factory=list, description="IDs of all pipelines included in the response context")
+
+
+class ThreadListItem(BaseModel):
+    id: int
+    title: str | None
+    summary: str | None
+    updated_at: str
+
+
+class ThreadCreateRequest(BaseModel):
+    title: str | None = None
+
+
+class MessageItem(BaseModel):
+    id: int
+    role: str
+    content: str
+    sequence: int
+    metadata: dict | None = None
+    created_at: str
+
+
+class MessageCreateRequest(BaseModel):
+    thread_id: int
+    prompt: str
+
+
+class ThreadMessagesResponse(BaseModel):
+    messages: list[MessageItem]
+

@@ -4,6 +4,7 @@ from app.models.data import Data
 from app.models.experiment import Experiment
 from app.models.pipeline import Pipeline
 from app.models.scientist import Scientist
+from app.models.chat import ChatThread, ChatMessage
 
 __all__ = [
     "AIModel",
@@ -12,4 +13,6 @@ __all__ = [
     "Experiment",
     "Pipeline",
     "Scientist",
+    "ChatThread",
+    "ChatMessage",
 ]

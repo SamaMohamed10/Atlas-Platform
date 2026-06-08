@@ -365,7 +365,19 @@ Please use the preprocessing operations and evaluation results above when they a
 If multiple experiments are supplied, compare them directly and call out the strongest and weakest runs where the evidence supports it.
 Be specific, reference concrete metrics when available, and explain your reasoning scientifically."""
 
-    return f"{system_prompt}\n\n---\n\nUser Question: {user_prompt}"
+    # Simplified output format instructions (no required 'Summary:' line)
+    output_instructions = """
+OUTPUT FORMAT INSTRUCTIONS:
+- Be concise and focused; avoid filler.
+- Use Markdown (GFM). Prefer bullet points for key findings.
+- Use a 'Recommendations:' heading for actionable items when appropriate.
+- Present metrics as short bullets or a compact markdown table; highlight the most important metric first.
+- Use code blocks for short example commands or snippets.
+- Keep main bullet list to ~6 items; place further detail under a 'Details:' section.
+- If you need clarification, ask one short question at the end.
+"""
+
+    return f"{system_prompt}\n\n{output_instructions}\n---\n\nUser Question: {user_prompt}"
 
 
 async def query_llm(prompt: str) -> str:
@@ -467,6 +479,17 @@ def build_fallback_answer(context: dict[str, Any], user_prompt: str) -> str:
         if metric_parts:
             metric_summary = ", ".join(metric_parts)
 
+    ops = context.get("preprocessing_operations", [])
+    op_summary = ", ".join(op.get("operation", "unknown") for op in ops) if ops else "no operations listed"
+
+    if context.get("comparison_mode") or len(context.get("experiments", [])) > 1:
+        experiment_count = len(context.get("experiments", []))
+        return f"LLM provider unavailable. {experiment_count} experiments supplied. Question: {user_prompt}."
+
+    if context.get("experiment_id") in (None, 0):
+        return f"LLM provider unavailable. No experiment selected. Question: {user_prompt}."
+
+    return f"LLM provider unavailable. Preprocessing: {op_summary}. Evaluation: {metric_summary}. Question: {user_prompt}."
     ops = context.get("preprocessing_operations", [])
     op_summary = ", ".join(op.get("operation", "unknown") for op in ops) if ops else "no operations listed"
     if context.get("comparison_mode") or len(context.get("experiments", [])) > 1:

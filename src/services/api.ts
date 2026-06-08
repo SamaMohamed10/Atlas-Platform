@@ -485,6 +485,63 @@ export async function chatAboutExperiment(req: ChatRequest): Promise<ChatRespons
   return handleResponse<ChatResponse>(res);
 }
 
+export type ThreadListItem = {
+  id: number;
+  title: string | null;
+  summary: string | null;
+  updated_at: string;
+};
+
+export async function fetchThreads(): Promise<ThreadListItem[]> {
+  const res = await fetch(`${BASE}/chat/threads`, {
+    headers: authHeaders(),
+  });
+  return handleResponse<ThreadListItem[]>(res);
+}
+
+export async function createThread(title?: string): Promise<ThreadListItem> {
+  const res = await fetch(`${BASE}/chat/threads`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ title }),
+  });
+  return handleResponse<ThreadListItem>(res);
+}
+
+export async function deleteThread(threadId: number): Promise<void> {
+  const res = await fetch(`${BASE}/chat/threads/${threadId}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  return handleNoContent(res);
+}
+
+export type MessageItem = {
+  id: number;
+  role: 'user' | 'assistant' | string;
+  content: string;
+  sequence: number;
+  metadata?: Record<string, any> | null;
+  created_at: string;
+};
+
+export async function fetchThreadMessages(threadId: number, offset = 0, limit = 50): Promise<{ messages: MessageItem[]; total: number }> {
+  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  const res = await fetch(`${BASE}/chat/threads/${threadId}/messages?${params.toString()}`, {
+    headers: authHeaders(),
+  });
+  return handleResponse<{ messages: MessageItem[]; total: number }>(res);
+}
+
+export async function postThreadMessage(threadId: number, prompt: string) {
+  const res = await fetch(`${BASE}/chat/threads/${threadId}/messages`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ thread_id: threadId, prompt }),
+  });
+  return handleResponse<ChatResponse>(res);
+}
+
 // ─── AI Models ────────────────────────────────────────────────────────────────
 
 export type ModelInfo = {
